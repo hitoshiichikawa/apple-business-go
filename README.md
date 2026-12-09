@@ -145,6 +145,36 @@ for d, err := range applebusiness.ListSeq[devices.DeviceAttributes](ctx, c, "/v1
 }
 ```
 
+## Quickstart (devices enrolled in Apple MDM, API 2.9+)
+
+Narrow `GET /v1/mdmDevices` (devices enrolled in Apple's built-in device management
+service) and read a device's installed apps. `installedAppCount` / `installedApps` are
+returned only when requested, which the filter option and method below do for you.
+
+```go
+f := devices.MdmDeviceFilter{
+    Platforms:                []string{devices.PlatformIOS},
+    BundleIDs:                []string{"com.example.notes"}, // devices that have this app
+    IncludeInstalledAppCount: true,
+}
+devs, err := svc.ListMdmDevicesFiltered(ctx, f, nil)
+
+detail, err := svc.MdmDeviceDetailsWithInstalledApps(ctx, devs[0].ID) // ID is the serial number
+for _, app := range detail.Attributes.InstalledApps {
+    fmt.Println(app.BundleID, app.AppVersion, app.UpdateAvailable)
+}
+```
+
+> [!WARNING]
+> On a real tenant, filters on values the device reports (`IsSupervised`, `OSVersion`,
+> `LastCheckIn`, `DeviceCapacityInBytes`, ...) matched only devices that had checked in
+> recently, so do not treat those results as complete. A model identifier such as
+> `iPhone14,4` contains a comma and did not match with `Models`. See
+> [`docs/apple-business-api-datatypes.md`](./docs/apple-business-api-datatypes.md).
+
+`storageFreeCapacity` / `storageTotalCapacity` (gigabytes) are deprecated by Apple in API 2.9;
+use `AvailableDeviceCapacityInBytes` / `DeviceCapacityInBytes`.
+
 ## Quickstart (webhooks, API 2.8+)
 
 Register the HTTPS URL that Apple notifies when a device changes. Apple signs each
@@ -340,6 +370,7 @@ if applebusiness.IsRateLimited(err) && errors.As(err, &apiErr) {
 | `devices` | `AssignedServer` / `AppleCareCoverage` / `ActivationLockStatus` | `/v1/orgDevices/{id}/assignedServer`, `.../appleCareCoverage`, `.../activationLockStatus` (API 2.5+) |
 | `devices` | `ListMdmServers` / `GetMdmServer` / `CreateMdmServer` / `UpdateMdmServer` / `DeleteMdmServer` / `MdmServerDevices` | `/v1/mdmServers(/{id})`, `/v1/mdmServers/{id}/relationships/devices` (CRUD: API 2.1+) |
 | `devices` | `ListMdmDevices` / `MdmDeviceDetails` | `/v1/mdmDevices`, `/v1/mdmDevices/{id}/details` |
+| `devices` | `ListMdmDevicesFiltered` (`MdmDeviceFilter`) / `MdmDeviceDetailsWithInstalledApps` | `/v1/mdmDevices` with `filter[...]`, `/v1/mdmDevices/{id}/details` with `installedApps` (API 2.9+) |
 | `devices` | `Assign` / `Unassign` / `GetActivity` / `PollActivity` | `/v1/orgDeviceActivities(/{id})` |
 | `devices` | `AssignWithMdmMigrationDeadline` / `UpdateMdmMigrationDeadline` / `CancelMdmMigration` | `/v1/orgDeviceActivities` (MDM migration: API 2.3+) |
 | `devices` | `ReleaseDevices` | `/v1/orgDeviceActivities` (release: API 2.4+) |

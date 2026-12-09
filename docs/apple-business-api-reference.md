@@ -138,6 +138,12 @@ scope=<business.api | school.api>
 | DELETE | `/v1/mdmServers/{id}` | MDMサーバ削除（**API 2.1+**、204。割り当てデバイスが残ると不可）。**書き込み系** |
 | GET | `/v1/mdmServers/{id}/relationships/devices` | サーバ配下のデバイス（シリアル/ID） |
 
+### 3.3.1 Apple MDM 登録デバイス（組み込みデバイス管理サービス）
+| メソッド | パス | 用途 |
+|---|---|---|
+| GET | `/v1/mdmDevices` | Apple の組み込みデバイス管理サービスに登録されたデバイスの一覧（API 2.0+。✅ ID はシリアル番号、demo 2026-12-09）。📄 **API 2.9+**（2026-12-08 追加）で `model` / `deviceCapacity` / `installedAppCount`（`fields[mdmDevices]` で指定したときだけ）と、シリアル・名前・製品ファミリ・モデル・プラットフォーム・OS バージョン・容量・登録種別・監視状態・インストール済みアプリなどの `filter[...]`（一覧は [datatypes.md](./apple-business-api-datatypes.md) の「mdmDevices の絞り込み」）。SDK は `ListMdmDevices` / `ListMdmDevicesFiltered`（`MdmDeviceFilter`）。✅ demo 2026-12-09: `filter[serialNumber]` / `filter[productFamily]` / `filter[platform]` / `filter[enrollmentType]` / `filter[deviceCapacity]` / `filter[lastCheckIn][GTE]`（10 年後で 0 台）は期待どおり。⚠️ `filter[isSupervised]` / `filter[osVersion]` / `filter[lastCheckIn]` / `filter[deviceCapacityInBytes]` など端末が報告する値は、最近チェックインした端末（9 台中 3 台）にしか一致せず、`filter[model]` はモデル識別子（カンマを含む）で 0 台（❓ 原因不明） |
+| GET | `/v1/mdmDevices/{id}/details` | 登録デバイスの詳細（API 2.0+）。📄 **API 2.9+** で `udid` / `buildVersion` / `isSupervised` 等 12 属性を追加し、`storageFreeCapacity` / `storageTotalCapacity`（GB）を非推奨化。`installedApps`（最大 100 件）は `fields[mdmDeviceDetails]` で指定したときだけ。SDK は `MdmDeviceDetails` / `MdmDeviceDetailsWithInstalledApps`（全 30 属性を指定）。✅ demo 2026-12-09: 全属性を指定した応答は既定の応答と同じ属性を返す。`platform` はモデル識別子（`iPhone13,2`） |
+
 ### 3.4 アクティビティ（割り当て/解除/MDM移行）
 | メソッド | パス | 用途 |
 |---|---|---|

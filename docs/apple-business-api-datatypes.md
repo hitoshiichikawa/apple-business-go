@@ -5,11 +5,15 @@
 
 カテゴリ件数（📄 API 2.6 時点、2026-10-08 確認。2026-10-14 に全 310 ページを再取得して SDK のフィールド・列挙・エンドポイントと機械照合し、差分なしを確認）: Objects and Data Types 71 / Type Aliases 25 / Dictionaries 107（監査イベント機構 103 ＋ `ActivationLockStatus` / `ActivityTypeMetadata` / `MdmServerCreateRequest` / `MdmServerUpdateRequest`）。
 
+カテゴリ件数（📄 API 2.9 時点、2026-12-09 確認）: Objects and Data Types 93 / Type Aliases 29 / Dictionaries 113。DocC のエンドポイント 67 件（パス 43 種）を SDK の文字列リテラルと機械照合し、SDK に無いのは `POST /v1/mdmCommandExecutions` / `GET /v1/mdmCommandExecutions/{id}`（デバイス管理コマンド）だけだった。2.9 ではフィールド・列挙の全件照合は行っておらず、mdmDevices 系（一覧・詳細・絞り込み・`InstalledApp`・`Platform`・`ProductFamily`）だけを個別の JSON で確定した。
+
+> **API 2.9 の差分**（📄 changelog 2026-12-08）: デバイス管理コマンドの実行（`mdmCommandExecutions`、SDK 未対応）、`GET /v1/mdmDevices` の絞り込み、mdmDevices の一覧・詳細の新属性（`storageFreeCapacity` / `storageTotalCapacity` は非推奨化）。
+
 > **API 2.5 / 2.6 の差分**: 📄 API changelog（developer.apple.com、2026-11-06 確認）では、**2.5（ASM API 1.7、2026-09-15）** で Activation Lock ステータス取得（`ActivationLockStatus` / `ActivationLockType`）、**2.6（2026-09-24）** で監査イベントの拡充（`AuditEventType` 33→50 種、`AuditEventIdpVendorName` / `AuditEventIdpProtocol` 新設、`AuditEventCategory` / `AuditEventSubjectType` に値追加）。Apple Business リリースノートでの掲載日はそれぞれ 2026-09-16 / 2026-09-23。DocC の「Introduced in 2.6」注記は既存型にも付くため版の判定には使えず、上記の版は changelog に基づく（以前は 2.5 / 2.6 の切り分けを ❓未確認としていた）。
 
 ---
 
-## 1. Type Aliases（列挙値）— 26件（API 2.8 で `WebhookEventType` が追加）
+## 1. Type Aliases（列挙値）— 29件（API 2.8 で `WebhookEventType`、API 2.9 で `Platform` / `ProductFamily` / `MdmCommandType` が追加）
 
 | 型 | 値 |
 |---|---|
@@ -25,6 +29,9 @@
 | `BlueprintStatus` | `ACTIVE`, `TO_BE_DELETED` |
 | `ConfigurationType` | `AIR_DROP`, `AIR_PRINT`, `APP_ACCESS`, `APPLE_INTELLIGENCE_SIRI`, `APPLICATION_LAYER_FIREWALL`, `AUTHENTICATION_SCREEN_LOCK`, `CERTIFICATE`, `CONFERENCE_ROOM_DISPLAY`, `CONTENT_CACHING`, `CUSTOM_PROFILE`, `CUSTOM_SETTING`, `DATA_MANAGEMENT`, `ENERGY_SAVER`, `FILE_VAULT`, `GATE_KEEPER`, `ICLOUD`, `LOGIN_WINDOW`, `MEDIA_MANAGEMENT`, `SOFTWARE_UPDATE`, `VPN`, `WEB_CLIP`, `WEB_FILTER`, `WIFI` |
 | `ConfigurationPlatform` | `PLATFORM_MACOS`, `PLATFORM_IOS`, `PLATFORM_TVOS`, `PLATFORM_VISIONOS` |
+| `Platform`（API 2.9+） | `PLATFORM_MACOS`, `PLATFORM_IOS`, `PLATFORM_TVOS`, `PLATFORM_VISIONOS`（`filter[platform]` の値。SDK は `devices.Platform*`。✅ `MdmDeviceDetail.platform` の値はこれではなくモデル識別子だった） |
+| `ProductFamily`（API 2.9+） | `PRODUCT_FAMILY_UNKNOWN`, `PRODUCT_FAMILY_IPAD`, `PRODUCT_FAMILY_IPOD`, `PRODUCT_FAMILY_IPHONE`, `PRODUCT_FAMILY_APPLE_TV`, `PRODUCT_FAMILY_MAC`, `PRODUCT_FAMILY_WATCH`, `PRODUCT_FAMILY_VISION`（mdmDevices の `productFamily` と `filter[productFamily]`。SDK は `devices.MdmDeviceProductFamily*`） |
+| `MdmCommandType`（API 2.9+） | `DEVICE_LOCK`, `ERASE_DEVICE`, `CLEAR_PASSCODE`, `SET_RECOVERY_LOCK`, `ROTATE_FILE_VAULT_KEY`, `SET_FIRMWARE_PASSWORD`, `ENABLE_LOST_MODE`, `DISABLE_LOST_MODE`, `PLAY_LOST_MODE_SOUND`（デバイス管理コマンドの実行 `POST /v1/mdmCommandExecutions`。SDK は未対応） |
 | `DeviceEraseStatus` | `NOT_ERASED`, `ERASED` |
 | `DeviceLockStatus` | `LOCKED`, `UNLOCKED` |
 | `LostModeStatus` | `ENABLED`, `DISABLED` |
@@ -59,16 +66,38 @@
 > 📄 一覧の絞り込みクエリ（API 2.7+ / ASM 1.8+、2026-10-29）: `filter[serialNumber]` / `filter[orderNumber]` / `filter[productFamily]`（`Mac` `iPhone` `iPad` `iPod` `AppleTV` `Watch` `Vision`）/ `filter[purchaseSourceType]`（`APPLE` `RESELLER` `MANUALLY_ADDED`）/ `filter[status]`（`ASSIGNED` `UNASSIGNED`）は複数値をカンマ区切り。`filter[addedToOrgDateTime]` / `filter[orderDateTime]` は値の指定に加え `[GT]` `[GTE]` `[LT]` `[LTE]` の範囲指定が可能。ほかに `fields[orgDevices]`、`limit`（≤1000）、`cursor`。SDK は `devices.ListFiltered` / `DeviceFilter`（定数 `ProductFamily*` / `PurchaseSourceType*` / `DeviceStatus*`）。
 
 ### MdmDevice.Attributes（`/v1/mdmDevices`）
-> Apple の組み込みデバイス管理サービス（Apple MDM）に登録されたデバイス。`GET /v1/mdmDevices`（クエリ: `fields[mdmDevices]`, `limit`）で一覧取得。SDK は `ListMdmDevices`。
-`deviceName`(string), `enrolledUserId`(string), `productFamily`(string), `serialNumber`(string)
+> Apple の組み込みデバイス管理サービス（Apple MDM）に登録されたデバイス。`GET /v1/mdmDevices`（クエリ: `fields[mdmDevices]`, `limit`（≤1000）, `cursor`, API 2.9 の `filter[...]`）で一覧取得。SDK は `ListMdmDevices` / `ListMdmDevicesFiltered`（`MdmDeviceFilter`）。✅ ID はシリアル番号（demo 2026-12-09）。
+`deviceName`(string), `enrolledUserId`(string), `productFamily`(string), `serialNumber`(string),
+`model`(string, API 2.9+。モデル識別子), `deviceCapacity`(string, API 2.9+。表示用), `installedAppCount`(integer, API 2.9+)
+> 📄 `installedAppCount` は `fields[mdmDevices]` に含めたときだけ返る。✅ 含めないと `null`、含めると整数（demo 2026-12-09）。`fields[mdmDevices]` を指定すると**指定した属性だけ**が返る（✅ `installedAppCount` だけを指定すると他の属性は消える）。指定できる値（📄）: `serialNumber` `deviceName` `productFamily` `enrolledUserId` `details`（関連）`model` `deviceCapacity` `installedAppCount`。SDK の `MdmDeviceFilter.IncludeInstalledAppCount` は、base に `fields[mdmDevices]` が無ければこの全値を、あれば `installedAppCount` を追加して送る。
+> ✅ `productFamily` は `PRODUCT_FAMILY_IPHONE` の形（demo 2026-12-09。`filter[productFamily]` の値と同じ表記で、orgDevices の `iPhone`、mdmServers の `IPHONE` とも異なる）。SDK 定数は `MdmDeviceProductFamily*`。`model` は `iPhone13,2`、`deviceCapacity` は `64GB` の形。
+> ✅ DocC に無い `modelName` / `osVersion` / `platform` も応答に含まれる（demo 2026-12-09 ではすべて `null`。❓ 型は不明なため SDK の構造体には入れていない）。
 
 ### MdmDeviceDetail.Attributes（`/v1/mdmDevices/{id}/details`）
-> `GET /v1/mdmDevices/{id}/details`（クエリ: `fields[mdmDeviceDetails]`）で取得。SDK は `MdmDeviceDetails`。
+> `GET /v1/mdmDevices/{id}/details`（クエリ: `fields[mdmDeviceDetails]`）で取得。SDK は `MdmDeviceDetails` / `MdmDeviceDetailsWithInstalledApps`。
 `bluetoothMacAddress`(string), `deviceEraseStatus`(DeviceEraseStatus), `deviceLockStatus`(DeviceLockStatus),
 `deviceModel`(string), `deviceName`(string), `ethernetMacAddress`(string), `imei`([string]),
 `isFileVaultEnabled`(boolean), `isFirewallEnabled`(boolean), `lastCheckInDateTime`(date-time),
 `lostModeStatus`(LostModeStatus), `meid`([string]), `osVersion`(string), `platform`(string),
-`serialNumber`(string), `storageFreeCapacity`(integer), `storageTotalCapacity`(integer), `wifiMacAddress`(string)
+`serialNumber`(string), `storageFreeCapacity`(integer, GB。**API 2.9 で非推奨**→`availableDeviceCapacityInBytes`),
+`storageTotalCapacity`(integer, GB。**API 2.9 で非推奨**→`deviceCapacityInBytes`), `wifiMacAddress`(string),
+`udid`(string, 2.9+), `buildVersion`(string, 2.9+), `isSupervised`(boolean, 2.9+), `isAppleSilicon`(boolean, 2.9+),
+`isMultiUser`(boolean, 2.9+), `isSystemIntegrityProtectionEnabled`(boolean, 2.9+), `isUserApprovedMdm`(boolean, 2.9+),
+`isDeclarativeManagementEnabled`(boolean, 2.9+), `lastEnrollment`(date-time, 2.9+), `deviceCapacityInBytes`(int64, 2.9+),
+`availableDeviceCapacityInBytes`(int64, 2.9+), `installedApps`([InstalledApp], 2.9+。最大 100 件)
+> 📄 `installedApps` は `fields[mdmDeviceDetails]` に含めたときだけ返る。`fields` を指定すると指定した属性だけが返るため、SDK の `MdmDeviceDetailsWithInstalledApps` は DocC の全 30 属性を並べて送る。✅ 全属性を並べた応答は既定の応答と同じ属性を返す（demo 2026-12-09）。❓ アプリが入った端末が demo に無く、`installedApps` は `null` しか観測できていない（要素の形は 📄 のみ）。
+> ✅ 観測値（demo 2026-12-09、iPhone）: `platform` は**モデル識別子**（`iPhone13,2`）で、`Platform` 列挙（`PLATFORM_IOS` 等）ではない。`deviceModel` / `deviceName` は `iPhone`（一覧の `deviceName` は `iPhone 12` で、出所が異なるとみられる ❓）。`isAppleSilicon` / `meid` / `installedApps` は `null` になりうる（SDK ではゼロ値）。`lastEnrollment` は小数 7 桁（`2026-10-03T08:45:49.8727721Z`）。容量は 10 進の GB（`deviceCapacityInBytes` = 64000000000、`storageTotalCapacity` = 64）。
+- 📄 `InstalledApp`: `bundleId`(string, 必須), `appName`(string。カスタム／社内アプリでは null), `appVersion`(string), `installState`(string), `updateAvailable`(boolean)。SDK は `devices.InstalledApp`。
+
+#### mdmDevices の絞り込み（API 2.9+、2026-12-08）
+> 📄 `GET /v1/mdmDevices` のクエリ（DocC）。複数値はカンマ区切り。SDK は `MdmDeviceFilter`（`ListMdmDevicesFiltered` / `Query`）。
+- 値の一致: `filter[serialNumber]` / `filter[deviceName]` / `filter[productFamily]`（`PRODUCT_FAMILY_UNKNOWN` `_IPAD` `_IPOD` `_IPHONE` `_APPLE_TV` `_MAC` `_WATCH` `_VISION`）/ `filter[modelName]`（マーケティング名）/ `filter[model]`（モデル識別子）/ `filter[platform]`（`PLATFORM_MACOS` `PLATFORM_IOS` `PLATFORM_TVOS` `PLATFORM_VISIONOS`）/ `filter[deviceCapacity]` / `filter[enrollmentType]`（`ORGO` `UAORGO` `BYOD`。大文字小文字を区別。意味は DocC に記載なし）/ `filter[udid]` / `filter[buildVersion]` / `filter[osVersionIsRelease]`
+- 真偽値: `filter[isSupervised]` / `filter[isAppleSilicon]` / `filter[isMultiUser]` / `filter[isSystemIntegrityProtectionEnabled]` / `filter[isFirewallEnabled]` / `filter[isFileVaultEnabled]`（SDK は `BoolFilter`: `FilterTrue` / `FilterFalse`。✅ `true` / `TRUE` はどちらも受け付けられた）
+- 範囲指定あり（値の指定に加え `[GT]` `[GTE]` `[LT]` `[LTE]`）: `filter[osVersion]` / `filter[appVersion]`（SDK は `VersionFilter`）、`filter[lastCheckIn]` / `filter[lastEnrollment]`（`TimeFilter`、UTC の RFC 3339）、`filter[availableDeviceCapacityInBytes]` / `filter[deviceCapacityInBytes]`（`CapacityFilter`）
+- インストール済みアプリ: `filter[bundleId]` / `filter[appName]` / `filter[appVersion]`
+- ✅ 実機（demo 2026-12-09、Apple MDM 登録の iPhone 9 台）: `filter[serialNumber]` / `filter[platform]=PLATFORM_IOS`（9 台）/ `filter[productFamily]`（`_IPHONE` で 9 台、`_MAC` で 0 台）/ `filter[enrollmentType]=ORGO`（9 台）/ `filter[deviceCapacity]=128GB`（該当 3 台すべて）/ `filter[lastCheckIn][GTE]` に 10 年後（0 台）は期待どおり。
+- ⚠️ ✅ 実機（同上）: **端末が報告する値の絞り込みは、最近チェックインした端末にしか一致しなかった**。`filter[isSupervised]=true` は 3 台、`false` は 0 台（詳細では 9 台とも `isSupervised: true`）。`filter[osVersion][GTE]=26`（9 台とも 26 以上）と `filter[lastCheckIn][GTE]` に 5 年前を渡しても同じ 3 台。`filter[deviceCapacityInBytes][GTE]=100000000000` は 128GB の 3 台のうち 1 台。一致した 3 台は最終チェックインが 2026-11-15 以降、外れた 6 台は 2026-10-28 以前。❓ 原因は不明（2.9 の検索用データが、その後に報告した端末の分しか無いと推測）。これらの属性で絞った一覧は完全とは限らない。
+- ⚠️ ✅ 実機（同上）: `filter[model]=iPhone14,4` は 0 台（該当端末が 3 台ある）。❓ 値のカンマで区切られているとみられ、モデル識別子では一致させられない。
 
 ### MdmServer.Attributes（`/v1/mdmServers`＝Device Management Services）
 > **API 2.1（2026-06-03）でフル CRUD 化**: `GET /v1/mdmServers/{id}`（単体取得。2.0 までは 403 だった）/ `POST /v1/mdmServers`（作成、201）/ `PATCH /v1/mdmServers/{id}`（部分更新、200）/ `DELETE /v1/mdmServers/{id}`（204。**割り当てデバイスが残っていると削除不可**）。SDK は `GetMdmServer` / `CreateMdmServer` / `UpdateMdmServer` / `DeleteMdmServer`。
@@ -158,8 +187,9 @@
 ### リソースオブジェクト
 `OrgDevice` / `MdmDevice` / `MdmDeviceDetail` / `MdmServer` / `OrgDeviceActivity` / `AppleCareCoverage` /
 `ActivationLockStatus`（API 2.5） / `User` / `UserGroup` / `OrganizationalUnit`（API 2.2） / `App` / `Package` / `Blueprint` / `Configuration` /
-`Webhook` / `WebhookDelivery` / `WebhookEvent` / `WebhookPing`（API 2.8）
+`Webhook` / `WebhookDelivery` / `WebhookEvent` / `WebhookPing`（API 2.8） / `MdmCommandExecution`（API 2.9、SDK 未対応）
 各 `{ type!, id!, attributes, links(ResourceLinks), relationships? }`。
+- API 2.9 のその他のオブジェクト: `InstalledApp`（`MdmDeviceDetail.installedApps` の要素。SDK は `devices.InstalledApp`）、コマンド実行用の `MdmCommandExecutionCreateRequest` / `MdmCommandParams` / `MdmCommandTarget` / `MdmPerDeviceStatus` / `MdmCommandStatusSummary` / `MdmErrorChainItem` / `MdmCommandExecutionResponse`（SDK 未対応）
 
 ### リクエストボディ
 | 型 | 用途 |
