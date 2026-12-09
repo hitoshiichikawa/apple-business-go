@@ -12,11 +12,14 @@ Apple Business API 2.9 のデバイス管理コマンドを、`devices` パッ�
 
 コマンドには取り消せないもの（端末の消去など）がある。安全策として、DocC の制約を送信前に検証し、
 実行の POST を 5xx やネットワークエラーで再送しない（コアの既存方針）。あわせて doc コメントで警告し、
-`examples/` の実行可能なプログラムからはコマンドを送らない。livetest で送るのは、ユーザーが許可した
-可逆なコマンド（紛失モードの有効化・音・解除）だけで、別の環境変数で明示的に有効にしたときに限る。
+`examples/` の実行可能なプログラムからはコマンドを送らない。livetest は 4 段に分け、どの段も別の環境変数で
+明示的に有効にしたときだけコマンドを送る。1〜3 段目は、ユーザーが許可した可逆なコマンド（紛失モードの
+有効化・音・解除）。4 段目は、使い捨ての iPhone 1 台に限って `CLEAR_PASSCODE` と `ERASE_DEVICE` を
+1 回に 1 種類ずつ送る（ユーザーの決定 2026-12-09。送信は実行のたびにユーザーの許可を取る）。
 
-並行して #66（mdmDevices の読み取り）が `devices/types.go` などを変更している。衝突を避けるため、
-型は新規ファイルに置き、文書の更新は #66 のマージ後に行う。
+#66（mdmDevices の読み取り）は 2026-12-09 に main へマージされた（PR #67）。設計時に衝突を避けるため
+型を新規ファイルに置いた方針（NFR 2.1）はそのまま保つ。4 段目の送信前の確認は、#66 で追加された
+`IsSupervised` / `ListMdmDevicesFiltered` と、既存の `ActivationLockStatus` を使う。
 
 ## Goals / Non-Goals
 
@@ -25,12 +28,14 @@ Apple Business API 2.9 のデバイス管理コマンドを、`devices` パッ�
   - 全端末の応答までの待機を、DocC に根拠のある終了条件で提供する
   - 破壊的なコマンドの誤送信を防ぐ手当て（送信前の検証・再送しない・警告・examples と livetest の範囲の限定）
   - DocC で確定しなかった点を ❓ と明示し、livetest で確かめる手段を用意する
+  - 取り消せないコマンドの実機確認を、目印を付けた使い捨ての iPhone 1 台に閉じ込める（シリアルの打ち間違いで他の端末を消さない）
 - **Non-Goals**
   - コマンドごとの専用メソッド（`EraseDevices` など）。入口を 1 つにし、呼び出し側が種別の定数を明示的に書く形にする
   - 実行の一覧取得、シリアル以外での対象の指定（API に無い）
   - `fields[mdmCommandExecutions]` による応答属性の絞り込み
   - コマンド種別とパラメータの組み合わせの検証（DocC に明記された `ENABLE_LOST_MODE` の条件を除く）
   - パスワード系パラメータの `String()` / `LogValue()` による伏せ字化（SDK に前例が無い。Security Considerations 参照）
+  - Mac 向けのコマンド（`DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`）の実機確認（Mac を用意しない）
 
 ## DocC で確定した仕様（📄、2026-12-09 取得）
 
@@ -70,6 +75,11 @@ Apple Business API 2.9 のデバイス管理コマンドを、`devices` パッ�
 | `DISABLE_LOST_MODE` | なし | iPhone / iPad の紛失モードを解除。BYOD 不可 |
 | `PLAY_LOST_MODE_SOUND` | なし | 紛失モード中の iPhone / iPad で音を鳴らす。BYOD 不可 |
 
+`ERASE_DEVICE` のパラメータ（📄 `mdmcommandparams`。どちらも boolean、必須の印なし、**既定値の記述なし**）:
+
+- `preserveDataPlan`: "Whether to preserve the cellular data plan when erasing the device. Applies to `ERASE_DEVICE`."
+- `disallowProximitySetup`: "Whether to prevent the erased device from using proximity setup. Applies to `ERASE_DEVICE`."
+
 ## Architecture Pattern & Boundary Map
 
 既存の `Service` メソッド ＋ コアの汎用ヘルパ（`applebusiness.Create` / `applebusiness.Get`）の組み合わせ。
@@ -106,8 +116,8 @@ sequenceDiagram
 | MdmCommands API | 公開型・定数・3 メソッド・送信前の検証 | `devices/mdmcommands.go` |
 | MdmCommands Tests | httptest による単体テスト | `devices/mdmcommands_test.go` |
 | MdmCommands Example | godoc の Example（実行されない） | `devices/mdmcommands_example_test.go` |
-| MdmCommands Livetest | 実テナントでの確認（環境変数で有効化） | `livetest/mdmcommands_live_test.go` |
-| Docs | API リファレンス・データ型・README・CHANGELOG・ROADMAP・livetest の README | `docs/apple-business-api-*.md` `README.md` `CHANGELOG.md` `ROADMAP.md` `livetest/README.md` |
+| MdmCommands Livetest | 実テナントでの確認（環境変数で有効化）と、その手順書 | `livetest/mdmcommands_live_test.go` `livetest/README.md` |
+| Docs | API リファレンス・データ型・README・CHANGELOG・ROADMAP | `docs/apple-business-api-*.md` `README.md` `CHANGELOG.md` `ROADMAP.md` |
 
 ## Technology Stack
 
@@ -126,12 +136,12 @@ devices/
 ├── mdmcommands_test.go          # 新規: 単体テスト（httptest + internal/testutil）
 └── mdmcommands_example_test.go  # 新規: ExampleService_ExecuteMdmCommand（// Output: なし）
 livetest/
-├── mdmcommands_live_test.go     # 新規: 404 の確認、環境変数で有効にするコマンド送信、送信可能な種別の許可リスト
-└── README.md                    # 変更（#66 のマージ後）: 有効化方法・送るコマンド・復旧手順
+├── mdmcommands_live_test.go     # 新規: 404 の確認、環境変数で有効にするコマンド送信（1〜4 段目）、送信可能な種別の許可リスト、4 段目の送信前の確認
+└── README.md                    # 変更: 有効化方法・送るコマンド・復旧手順、4 段目の端末の準備と実行手順
 docs/
-├── apple-business-api-reference.md  # 変更（#66 のマージ後）: §3.7 デバイス管理コマンド
-└── apple-business-api-datatypes.md  # 変更（#66 のマージ後）: MdmCommand* 型と列挙
-README.md / CHANGELOG.md / ROADMAP.md  # 変更（#66 のマージ後）
+├── apple-business-api-reference.md  # 変更: §3.7 デバイス管理コマンド
+└── apple-business-api-datatypes.md  # 変更: MdmCommand* 型と列挙
+README.md / CHANGELOG.md / ROADMAP.md  # 変更
 ```
 
 変更しないファイル（NFR 2.1）: `devices/types.go` / `devices/filter.go` / `livetest/live_test.go`。
@@ -163,7 +173,14 @@ README.md / CHANGELOG.md / ROADMAP.md  # 変更（#66 のマージ後）
 | 5.3, 5.4, 5.5, 5.6 | doc コメント | Reviewer の確認 |
 | 5.7 | `examples/` を変更しない | Reviewer の確認（`grep ExecuteMdmCommand examples/` が空） |
 | 5.8 | Example に `// Output:` を書かない | Reviewer の確認 |
-| 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8 | `livetest/mdmcommands_live_test.go` | livetest |
+| 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8 | `livetest/mdmcommands_live_test.go`（1〜3 段目、`sendLiveCommand` の許可リスト） | livetest |
+| 8.1, 8.2, 8.3, 8.4 | 4 段目の環境変数（`AXM_LIVETEST_DESTRUCTIVE` に種別を 1 つ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` にシリアルを 1 つ） | livetest（不正な値で Fatal） |
+| 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11 | `checkDestructiveTarget`（`sendLiveCommand` が破壊的な種別の送信直前に必ず呼ぶ） | livetest / Reviewer の確認 |
+| 8.12 | `ERASE_DEVICE` の `Params`（両方 true） | Reviewer の確認 |
+| 8.13, 8.14 | `TestMdmCommand_Destructive` の `observeExecution` と前後のスナップショット（記録のみ） | livetest |
+| 8.15 | `TestMdmCommand_DestructiveFollowUp`（読み取りのみ） | livetest |
+| 8.16 | `livetest/README.md` の 4 段目の節 | Reviewer の確認 |
+| 8.17 | `sendLiveCommand` の許可リスト（Mac 向けの 4 種は常に拒否） | Reviewer の確認 |
 | 7.1, 7.2, 7.3, 7.4 | Docs | Reviewer の確認 |
 | NFR 1.1, NFR 1.2, NFR 1.3, NFR 2.1 | 追加のみ・標準ライブラリのみ・英語の doc・対象ファイルの限定 | `go build` / Reviewer |
 
@@ -351,19 +368,29 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
 
 ### MdmCommands Livetest（`livetest/mdmcommands_live_test.go`）
 
-ユーザーの許可（2026-12-09、「可逆なコマンドまで」）に沿って、送る範囲を次の 3 段に分ける。
+ユーザーの許可（2026-12-09、「可逆なコマンドまで」）に沿って、1〜3 段目で送る範囲を次のように分ける。
+4 段目（破壊的なコマンド）は下の「4 段目」で別に定める。
 既存の livetest は `AXM_*` があれば書き込み系も走るため、コマンドの送信は**別の環境変数**で有効にする。
 
-| 環境変数 | 有効になるもの |
-|---|---|
-| （`AXM_*` のみ） | `TestMdmCommandExecution_BogusID_IsNotFound` だけ。コマンドは送らない（Req 6.1, 6.2） |
-| `AXM_LIVETEST_MDM_COMMANDS=1` | `TestMdmCommand_UnknownSerial`（Req 6.3） |
-| `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_SERIAL=<シリアル>` | `TestMdmCommand_LostModeCycle`（Req 6.4–6.6） |
-| `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル>` | `TestMdmCommand_RecoverLostMode`（Req 6.8） |
+| 段 | 環境変数 | 有効になるもの |
+|---|---|---|
+| 1 | （`AXM_*` のみ） | `TestMdmCommandExecution_BogusID_IsNotFound` だけ。コマンドは送らない（Req 6.1, 6.2） |
+| 2 | `AXM_LIVETEST_MDM_COMMANDS=1` | `TestMdmCommand_UnknownSerial`（Req 6.3） |
+| 3 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_SERIAL=<シリアル>` | `TestMdmCommand_LostModeCycle`（Req 6.4–6.6） |
+| （3 の復旧用） | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル>` | `TestMdmCommand_RecoverLostMode`（Req 6.8） |
+| 4 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_DESTRUCTIVE=<種別>` ＋ `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` | `TestMdmCommand_Destructive`（Req 8。下の「4 段目」） |
+| （4 の読み取り） | `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` のみ | `TestMdmCommand_DestructiveFollowUp`。コマンドは送らない（Req 8.15） |
 
-**送信可能な種別の許可リスト（Req 6.7）**: テストからの送信はすべて `sendLiveCommand(t, svc, in)` を通す。
-`in.CommandType` が `{PLAY_LOST_MODE_SOUND, ENABLE_LOST_MODE, DISABLE_LOST_MODE}` に無ければ、送信前に
-`t.Fatalf` する。`AXM_LIVETEST_MDM_COMMANDS` が `1` でなければ `t.Skip` する（Req 6.2 の二重の守り）。
+**送信可能な種別の許可リスト（Req 6.7 / 8.2 / 8.17）**: テストからの送信はすべて `sendLiveCommand(t, svc, in)` を通す。
+`AXM_LIVETEST_MDM_COMMANDS` が `1` でなければ `t.Skip` する（Req 6.2 の二重の守り。4 段目でも同じ）。
+
+| 種別 | `sendLiveCommand` が送る条件 |
+|---|---|
+| `PLAY_LOST_MODE_SOUND` / `ENABLE_LOST_MODE` / `DISABLE_LOST_MODE` | `AXM_LIVETEST_MDM_COMMANDS=1` |
+| `CLEAR_PASSCODE` / `ERASE_DEVICE` | 上に加えて、`AXM_LIVETEST_DESTRUCTIVE` の値がその種別と一致し、送信先が `AXM_LIVETEST_DESTRUCTIVE_SERIAL` の 1 台だけで、送信の直前に `checkDestructiveTarget` を通った |
+| それ以外（Mac 向けの `DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`、未知の種別） | 送らない（`t.Fatalf`） |
+
+破壊的な種別の確認を `sendLiveCommand` の中で行うのは、呼び出し側のテストが確認を書き忘れても送れないようにするため。
 
 **各テスト**:
 
@@ -382,20 +409,104 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
   5. `MdmDeviceDetails` の `LostModeStatus` を記録する（端末の報告が遅れることがあるため判定しない）。
 - `TestMdmCommand_RecoverLostMode`: 指定の端末へ `DISABLE_LOST_MODE` だけを送り、待機して結果を記録する。紛失モードが残ったときの復旧用。
 
-**実行条件と README**: 3 段階の待機があるので `go test -timeout 30m` を README に書く。最近チェックインした
+**実行条件と README**: 3 段目は 3 段階の待機があるので `go test -timeout 30m` を README に書く。最近チェックインした
 端末を選ぶよう書く（✅ #66: demo の 9 台中、最近チェックインしたのは 3 台）。実行前にユーザーへ最終確認を
 取る運用は tasks.md に書く。
 
+#### 4 段目: 破壊的なコマンド（使い捨ての iPhone 1 台、Req 8）
+
+ユーザーの決定（2026-12-09、親セッションでの発言）: 破壊的な操作を試す環境として iPhone 1 台を用意する。
+Mac は用意しない。端末は準備中で、シリアルは未定。これは段を設計に加えることへの同意で、demo テナントへ
+コマンドを送る許可ではない。送信は端末の用意ができた後、実行のたびにユーザーの許可を取る（Task 8.2）。
+
+対象は `CLEAR_PASSCODE` と `ERASE_DEVICE` の 2 種。`DEVICE_LOCK` は DocC 上 Mac / Apple Vision Pro 向けなので
+含めない。Mac 向けの 4 種は範囲外（Req 8.17）。
+
+| 環境変数 | 値 | 役割 |
+|---|---|---|
+| `AXM_LIVETEST_MDM_COMMANDS` | `1` | すべての段に共通の送信スイッチ。4 段目でも必須にする（送信の入口を `sendLiveCommand` の 1 つに保つため） |
+| `AXM_LIVETEST_DESTRUCTIVE` | `CLEAR_PASSCODE` または `ERASE_DEVICE` | この実行で送る破壊的なコマンドを 1 種類だけ指定する。他の値（`1` を含む）は送らずに Fatal（Req 8.3） |
+| `AXM_LIVETEST_DESTRUCTIVE_SERIAL` | シリアル 1 つ | 対象端末。空・`,` を含む・空白を含む値は送らずに Fatal（Req 8.4） |
+
+**値で種別を 1 つに絞る理由**: 依頼の例は `AXM_LIVETEST_DESTRUCTIVE=1` だったが、`1` で 2 種をまとめて送る
+形にすると、`CLEAR_PASSCODE` だけを試すつもりの実行で端末が消える。種別を値にすると、1 回の実行で送られる
+のは指定した 1 種だけになり、「実行のたびにユーザーの許可を取る」単位とテストの実行単位が一致する。
+順序（`CLEAR_PASSCODE` を先、`ERASE_DEVICE` を最後）は README と Task 8.2 の手順で守る。`ERASE_DEVICE` の後は
+パスコードも端末名も失われる見込み（❓ 点 10・11）で、準備をやり直さないと次の実行は確認 3 で止まる。
+
+**送信前の確認 `checkDestructiveTarget(t, svc, serial)`（Req 8.5–8.11）**: `sendLiveCommand` が破壊的な種別の
+送信の直前に毎回呼ぶ。1 つでも満たさないか、取得がエラー（403 を含む）なら、送らずに `t.Fatalf` する
+（Skip にしない。シリアルの打ち間違いを、成功に見える Skip で見逃さないため）。
+
+| # | 確認 | 使う値 | 出所 | Req |
+|---|---|---|---|---|
+| 1 | 送信先が 1 台で、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` と一致する | `in.SerialNumbers` | — | 8.1, 8.4 |
+| 2 | `ListMdmDevicesFiltered`（`SerialNumbers: [serial]`）が 1 件で、`SerialNumber` が一致する。`MdmDeviceDetails(serial)` を取得でき、`SerialNumber` が一致する | 一覧・詳細 | ✅ #66: `filter[serialNumber]` が機能し、mdmDevices の ID はシリアル | 8.10 |
+| 3 | 詳細の `DeviceName` か、一覧の `deviceName` のどちらかに `LIVETEST-WIPE` を含む（大文字小文字を区別） | `DeviceName` | ✅ #66: demo では詳細（`iPhone`）と一覧（`iPhone 12`）で値が異なり、出所が違うとみられる。どちらに端末名の変更が反映されるかは ❓（点 11）。どちらも serial で取得した値なので、どちらで一致しても打ち間違いは防げる | 8.5 |
+| 4 | `IsSupervised` が true | 詳細 | 📄 API 2.9 | 8.6 |
+| 5 | `LostModeStatus` が `LostModeDisabled` | 詳細 | 📄 `CLEAR_PASSCODE` は紛失モード中は不可。紛失モード中は他のコマンドが 12078 で拒否される | 8.7 |
+| 6 | 一覧の `ProductFamily` が `MdmDeviceProductFamilyIPhone` | 一覧 | ✅ #66: demo の iPhone で `PRODUCT_FAMILY_IPHONE` | 8.8 |
+| 7 | `ActivationLockStatus(serial)` の `LockType` が `ActivationLockTypeUser` でない | アクティベーションロック | 📄 API 2.5（`USER` は個人の Apple アカウントによるロック） | 8.9 |
+
+確認に使った値（端末名・`LastEnrollment`・`LastCheckInDateTime`・`DeviceEraseStatus`・`LostModeStatus`・
+アクティベーションロックの状態）は、送信前のスナップショットとして記録する（Req 8.14）。
+
+**`TestMdmCommand_Destructive`**（1 回の実行で 1 種類だけ送る）:
+
+1. 環境変数を読む。`AXM_LIVETEST_MDM_COMMANDS` が `1` でないか、`AXM_LIVETEST_DESTRUCTIVE` が未設定なら Skip（Req 8.2）。値が不正なら Fatal（Req 8.3 / 8.4）。
+2. 送る（`sendLiveCommand` の中で `checkDestructiveTarget` → 送信）。
+   - `CLEAR_PASSCODE`: `Params` なし。
+   - `ERASE_DEVICE`: `Params` の `PreserveDataPlan` / `DisallowProximitySetup` に true を指すポインタを入れる（Req 8.12。値の理由は下の表）。
+3. 実行の応答を記録する。`*applebusiness.APIError` ならステータスとコードを記録して終える（記録のみ。全対象が拒否されたときの応答は ❓ 点 7）。それ以外のエラー（ネットワークなど）は `t.Errorf`（実行されたか分からないことを README に書き、再実行の前に端末を確かめる）。
+4. `observeExecution(t, svc, id, interval, timeout)` で、15 秒ごとに `GetMdmCommandExecution` を呼び、`statusSummary` が変わるたびに記録する。`pending == 0`、`error` が空でない、期限（`CLEAR_PASSCODE` は 5 分、`ERASE_DEVICE` は 10 分）のいずれかで終える。最後に `perDeviceStatus`（`status` / `respondedAtDateTime` / `errorChain`）を記録する（Req 8.13）。期限切れも記録のみ。
+   - `PollMdmCommandExecution` を使わないのは、推移を記録するため（`Poll` は最後の状態しか返さない）。終了条件は `mdmCommandExecutionDone` と同じものをテスト側に書く。`Poll` の実機確認は 3 段目が担う。
+   - 間隔を 15 秒にするのは、✅ demo の 429（`Retry-After: 60`）を避けるため。
+5. 送信後のスナップショット（`MdmDeviceDetails` と `ActivationLockStatus`）を記録する（Req 8.14）。詳細が 404 なら「mdmDevices から消えた」と記録する（判定しない）。`ERASE_DEVICE` の後は、人が設定アシスタントを進めるまで待たない。
+6. 後始末は無い。2 種とも取り消す操作が無く、紛失モードの段のような `t.Cleanup` は置けない。
+
+`CLEAR_PASSCODE` の結果も記録のみとする。DocC は「パスコードとエスクロー済みのアンロックトークンが必要」と
+書くが、組み込みのデバイス管理サービスがアンロックトークンを預かっているかを API で確かめる手段が無い
+（❓ 点 9）。端末でパスコードが外れたかは、人が端末を見て Task 8.2 の記録に残す。
+
+**`TestMdmCommand_DestructiveFollowUp`**（読み取りのみ、Req 8.15）: `AXM_LIVETEST_DESTRUCTIVE_SERIAL` が設定され、
+`AXM_LIVETEST_DESTRUCTIVE` が未設定のときに実行する。一覧（serial で絞り込み）・詳細・アクティベーションロックの
+状態を記録する。404 や 0 件も記録のみ。用途は 2 つ:
+
+- 準備の確認: 実行の前に、目印が端末名に出ているか、監視下か、ロックの種別を、コマンドを送らずに確かめる
+- 消去後の確認: 人が設定アシスタントを進めた後に、端末が mdmDevices に戻ったか、`LastEnrollment` が送信前のスナップショットから変わったかを確かめる（❓ 点 10）
+
+**`ERASE_DEVICE` のパラメータの値（Req 8.12）**: DocC に既定値の記述が無いので、両方を明示する。
+
+| パラメータ | 値 | 理由 |
+|---|---|---|
+| `preserveDataPlan` | true | 使い捨ての端末でも、eSIM の通信プランが入っていれば、消すと戻せない。プランが無い端末での扱いは ❓ |
+| `disallowProximitySetup` | true | 消去後の設定アシスタントで、近くにある個人の iPhone から設定や Apple アカウントを引き継がないようにする（準備手順の「個人の Apple アカウントでサインインしない」と同じ目的） |
+
+省略したときの既定値（❓ 点 10）は livetest では確かめない。消去は 1 回の準備で 1 度しか試せないため。
+
+**README の 4 段目の節（Req 8.16）**:
+
+- 端末の準備: 監視下で組み込みのデバイス管理サービスに登録された iPhone を使う。端末名に `LIVETEST-WIPE` を
+  含める（設定 > 一般 > 情報 > 名前）。パスコードを設定する（`CLEAR_PASSCODE` の前提）。個人の Apple アカウントで
+  サインインしない（「探す」のアクティベーションロックで、消去後に設定アシスタントで止まらないように）。
+  消えて困るデータを入れない。電源を入れて Wi-Fi につなぎ、チェックインできる状態にする
+- 準備の確認: `AXM_LIVETEST_DESTRUCTIVE_SERIAL` だけを設定して `TestMdmCommand_DestructiveFollowUp` を実行し、目印・監視下・ロックの種別を見る
+- 実行: `AXM_LIVETEST_DESTRUCTIVE=CLEAR_PASSCODE` で 1 回 → 端末でパスコードが外れたかを見る →
+  `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` で 1 回。どちらも `-run 'TestMdmCommand_Destructive$' -timeout 20m`
+- 消去後: 人が設定アシスタントを進める。再登録は `TestMdmCommand_DestructiveFollowUp` で確かめる。もう一度試すときは、
+  端末名の目印とパスコードを設定し直す
+- 送信がネットワークエラーなどで結果不明になったとき: 再実行の前に `TestMdmCommand_DestructiveFollowUp` で端末の状態を確かめる
+
 ### Docs
 
-#66 のマージ後に、出所マーク付きで更新する（Req 7.1–7.4）。
+出所マーク付きで更新する（Req 7.1–7.4）。
 
 - `docs/apple-business-api-reference.md`: §3.7「デバイス管理コマンド（📄 API 2.9、2026-12-08 追加）」に
   2 エンドポイント、必須属性、エラーコード、紛失モード中の 12078、待機の終了条件と ❓ の点。
 - `docs/apple-business-api-datatypes.md`: `MdmCommandType`（9 値とパラメータ・前提の表）、
   `MdmCommandParams`、`MdmCommandExecution.Attributes`、`MdmCommandStatusSummary`、`MdmPerDeviceStatus`、`MdmErrorChainItem`。
 - `README.md`: 機能一覧と、警告つきの短い使用例。`CHANGELOG.md`: Unreleased の Added。`ROADMAP.md`: API 2.9 の完了。
-- `livetest/README.md`: 表に 4 テストを追加。環境変数、送るコマンド、`-timeout 30m`、復旧手順（`AXM_LIVETEST_LOST_MODE_RECOVER`）。
+- `livetest/README.md`（Task 6 で書く）: 表に 6 テストを追加。環境変数、送るコマンド、`-timeout 30m`、復旧手順（`AXM_LIVETEST_LOST_MODE_RECOVER`）、4 段目の節。
 
 ## Data Models
 
@@ -428,6 +539,10 @@ Attributes の各フィールドには `omitempty` を付ける（既存の応�
 | 6 | `DEVICE_LOCK`（Mac）の PIN | `MdmCommandParams` に PIN が無い | 扱わない。doc コメントに「PIN の扱いは Apple が文書化していない」と書く | 破壊的なため実機確認しない |
 | 7 | 全対象が拒否されたときの応答 | 201 と 409 / 422 の両方が定義されている | どちらでも SDK の振る舞いは同じ（201 なら `DevicesAccepted == 0` を返し、エラーなら `APIError`）。doc コメントで「`DevicesAccepted == 0` なら待機しても進まない」と書く | `TestMdmCommand_UnknownSerial` |
 | 8 | エラー 12078 が現れる場所 | Important の注記で「12078 で拒否」 | 定数は作らない。`ENABLE_LOST_MODE` の doc コメントに注記を写す | `TestMdmCommand_LostModeCycle` で解除前に別コマンドは送らない（許可リスト外のため）。観測は将来 |
+| 9 | `CLEAR_PASSCODE` のアンロックトークン | "The device needs to have a passcode and an escrowed unlock token"。預かっているかを示す属性は無い | 結果は記録のみ。SDK の doc コメントには DocC の前提を写す | 4 段目（`CLEAR_PASSCODE`）の `perDeviceStatus` / `errorChain` と、端末の目視 |
+| 10 | 消去の既定値と消去後の端末 | `preserveDataPlan` / `disallowProximitySetup` に既定値の記述なし。消去後の mdmDevices の扱いの記述なし | livetest では両方 true を明示する。消去後は記録のみ（`DeviceEraseStatus` / `LastEnrollment` / 一覧に残るか） | 4 段目（`ERASE_DEVICE`）の前後のスナップショットと `TestMdmCommand_DestructiveFollowUp` |
+| 11 | 端末名の変更の反映先 | `deviceName` の説明のみ。✅ #66: 詳細と一覧で値が異なる | 目印は詳細と一覧のどちらで一致してもよい | `TestMdmCommand_DestructiveFollowUp`（準備の確認）。どちらにも出ない場合は 4 段目を実行できないので、実装 PR の確認事項で代わりの照合（例: 端末の UDID を別の環境変数で渡して `UDID` と照合）を諮る |
+| 12 | 種別 `MDM` のアクティベーションロックがある端末の消去 | `ActivationLockType` に `MDM` がある。消去後に組織側で解除されるかの記述なし | 確認 7 は `USER` だけを拒否し、`MDM` は記録して進める | 4 段目の前後のスナップショット |
 
 livetest の結果が仮案と食い違った場合（例: 拒否された端末が `pending` に残り続ける）は、実装 PR で
 spec を書き換えず、PR 本文の「確認事項」に挙げる（CLAUDE.md の実装 PR の規約）。
@@ -456,6 +571,9 @@ SDK はログを出さない（既存どおり）。
   パスワードを伏せる案は、SDK に前例が無く（`webhooks.CreateInput.Secret` も平文のフィールド）、
   本機能では採らない。doc コメントで「入力を `%+v` でログに出さない」と注意する。
 - **誤操作**: 破壊的なコマンドの安全策は上の「安全策」の表のとおり。アプリ層での権限制御と監査を推奨する。
+- **livetest の 4 段目**: 送れるのは使い捨ての iPhone 1 台への 2 種だけ。種別とシリアルを環境変数で 1 つずつ指定し、
+  送信の直前に目印・監視下・紛失モード・製品ファミリ・アクティベーションロックを確かめる（`checkDestructiveTarget`）。
+  テストのログにシリアル・端末名・UDID が出るが、demo テナントの端末であり、既存の livetest も同じ範囲を出力している。
 
 ## Testing Strategy
 
@@ -480,13 +598,16 @@ SDK はログを出さない（既存どおり）。
   `DeadlineExceeded`（4.5）。2 回目の取得が 404 で、1 回目の状態とエラー（4.6）。
   `mdmCommandPollDefaultInterval` を 1ms に差し替えて `interval = 0` が動く（4.7）
 - **Example**: `ExampleService_ExecuteMdmCommand` はコンパイルだけ（5.8）
-- **livetest**: 上の 4 テスト。単体テストでは検証しない
+- **livetest**: 上の 6 テスト（1〜3 段目の 4 つと、4 段目の 2 つ）。単体テストでは検証しない。`checkDestructiveTarget` と
+  環境変数の解釈は livetest のタグの中にあるので単体テストを持たない。代わりに、4 段目の実行前に Reviewer が
+  確認 1〜7 と許可リストをコードで確かめ、`TestMdmCommand_DestructiveFollowUp`（送信なし）で確認に使う値を実機で見る
 - **全体**: `go build ./...` / `go vet ./...` / `go test -race ./...` / `golangci-lint run` / `go vet -tags livetest ./livetest`
 
 新規テストは一度失敗することを確かめてから実装で通す（Red → Green）。
 
 ## Rollout / 並行開発
 
-- 実装 PR は #66 のマージ後に、最新の `main` から作る。Task 1–5 は #66 と衝突しないファイルだけを触るので
-  先に進めてもよいが、Task 6（`IsSupervised` を使う）と Task 7（#66 と同じ文書を触る）は #66 のマージが前提。
+- #66 は 2026-12-09 に main へマージ済み（PR #67）。実装 PR は最新の `main` から作る。
+- 4 段目の実機確認（Task 8.2）は、端末の用意ができてから行う。実装 PR のマージ時に端末が用意できていなければ、
+  4 段目はコードのレビューだけでマージし、実機確認と文書の ✅ への更新は後の PR で行う（PR 本文の確認事項に「未実施」と書く）。
 - リリースは #66 と合わせて API 2.9 対応として出す想定（版番号はリリース手順で決める）。

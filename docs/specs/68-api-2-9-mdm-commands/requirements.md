@@ -13,6 +13,12 @@ SDK の `devices` パッケージに、コマンドの実行・状態の取得�
 あわせて、破壊的なコマンドを誤って送らないための安全策（送信前の検証、再送しない方針、
 doc コメントの警告、examples と livetest の範囲の限定）を定める。
 
+livetest は 4 段に分ける。1〜3 段目（Req 6）は可逆なコマンドまで（ユーザー確認 2026-12-09）。
+4 段目（Req 8）は、使い捨ての iPhone 1 台に限って `CLEAR_PASSCODE` と `ERASE_DEVICE` を送る
+（ユーザーの決定 2026-12-09: 破壊的な操作を試す環境として iPhone 1 台を用意する。Mac は用意しない）。
+この決定は段を設計に加えることへの同意であり、コマンドの送信の許可ではない。送信は端末の用意ができた後、
+実行のたびにユーザーの許可を取る。
+
 仕様の出所は [api-doc の表記](../../apple-business-api-reference.md)に従い、✅ 実機確認済み /
 📄 DocC 確認済み / ❓ 推測 で区別する。本書の要件は 📄 の範囲で書き、❓ の点は Open Questions に置く。
 
@@ -97,6 +103,8 @@ doc コメントの警告、examples と livetest の範囲の限定）を定め
 
 **Objective:** As a メンテナ, I want ユーザーが許可した範囲（2026-12-09 確認: 可逆なコマンドまで）だけを実テナントで確認できること, so that 応答の形と待機の終了条件を、端末を壊さずに確かめられる
 
+本要件は 1〜3 段目（可逆なコマンド）を扱う。4 段目（破壊的なコマンド）は Requirement 8。
+
 #### Acceptance Criteria
 
 1. When livetest を認証情報つきで実行したとき, the livetest Suite shall 存在しない実行 ID の取得が「見つからない」エラーになることを確認する
@@ -105,7 +113,7 @@ doc コメントの警告、examples と livetest の範囲の限定）を定め
 4. Where コマンド送信を許可する環境変数と紛失モード用のシリアルが両方設定されている場合, the livetest Suite shall その端末で紛失モードの有効化・音の再生・解除を、各段階で全端末の応答を待ってから順に行う
 5. If 紛失モード用の端末が監視下でないか、既に紛失モードのとき, the livetest Suite shall コマンドを送らずにスキップする
 6. If 紛失モードの有効化を送った後にテストが失敗または中断したとき, the livetest Suite shall 後始末で紛失モードの解除を送る
-7. The livetest Suite shall `PLAY_LOST_MODE_SOUND` / `ENABLE_LOST_MODE` / `DISABLE_LOST_MODE` 以外のコマンド種別を送らない
+7. The livetest Suite shall `PLAY_LOST_MODE_SOUND` / `ENABLE_LOST_MODE` / `DISABLE_LOST_MODE` 以外のコマンド種別を、Requirement 8 の条件を満たす場合を除いて送らない
 8. Where 復旧用の環境変数に端末のシリアルが設定されている場合, the livetest Suite shall その端末へ紛失モードの解除だけを送る
 
 ### Requirement 7: ドキュメント
@@ -118,6 +126,30 @@ doc コメントの警告、examples と livetest の範囲の限定）を定め
 2. The CHANGELOG / README / ROADMAP shall 追加した API を記載する
 3. When livetest で挙動を確認できたとき, the 文書 shall その挙動の出所マークを ✅（demo、日付）にする
 4. The livetest の README shall コマンドを送るテストの有効化方法、送るコマンド、紛失モードが残ったときの復旧手順を記載する
+
+### Requirement 8: 破壊的なコマンドの実機確認（使い捨ての iPhone 1 台）
+
+**Objective:** As a メンテナ, I want 使い捨ての iPhone 1 台に限って `CLEAR_PASSCODE` と `ERASE_DEVICE` を実テナントで確認できること, so that 取り消せないコマンドの応答の形と端末の挙動を、テナントの他の端末を巻き込まずに確かめられる
+
+#### Acceptance Criteria
+
+1. Where コマンド送信を許可する環境変数（Req 6）、破壊的なコマンドの種別を指定する環境変数、対象シリアルを指定する環境変数の 3 つが設定されている場合, the livetest Suite shall 指定された 1 種類のコマンドだけを、その端末 1 台に送る
+2. Where 破壊的なコマンドの種別を指定する環境変数が設定されていない場合, the livetest Suite shall `CLEAR_PASSCODE` と `ERASE_DEVICE` を送らない
+3. If 破壊的なコマンドの種別を指定する環境変数の値が `CLEAR_PASSCODE` でも `ERASE_DEVICE` でもないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+4. If 対象シリアルが空、複数（カンマ区切り）、または空白を含むとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+5. If 対象端末の端末名に固定の目印 `LIVETEST-WIPE` が含まれないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+6. If 対象端末が監視下でないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+7. If 対象端末が紛失モードのとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+8. If 対象端末が iPhone でないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+9. If 対象端末が個人の Apple アカウントによるアクティベーションロック中のとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+10. If 対象端末の情報（シリアルで絞り込んだ端末の一覧、端末の詳細、アクティベーションロックの状態）を取得できないか、一覧が 1 件でないか、取得した端末のシリアルが指定と一致しないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+11. The livetest Suite shall 8.5〜8.10 の確認を、送信の直前にその時点の端末情報で行う
+12. When `ERASE_DEVICE` を送るとき, the livetest Suite shall `preserveDataPlan` と `disallowProximitySetup` を true と明示して送る
+13. When 破壊的なコマンドを送ったとき, the livetest Suite shall 実行の応答（受付数・拒否数、またはエラーのステータスとコード）、待機中に取得した `statusSummary` の推移、端末ごとの `status` と `errorChain` を記録し、成否を判定しない
+14. When 破壊的なコマンドの待機を終えたとき, the livetest Suite shall 送信前と送信後の端末の詳細（端末名・最終登録日時・最終チェックイン日時・消去状態・紛失モードの状態）を記録し、成否を判定しない
+15. Where 対象シリアルが設定され、破壊的なコマンドの種別が設定されていない場合, the livetest Suite shall コマンドを送らずに、その端末の詳細とアクティベーションロックの状態を記録する（消去後の再登録の確認に使う）
+16. The livetest の README shall 4 段目の対象端末の準備手順（端末名に目印を含める、パスコードを設定する、個人の Apple アカウントでサインインしない）、有効化方法、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認手順を記載する
+17. The livetest Suite shall Mac 向けのコマンド（`DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`）を送らない
 
 ## Non-Functional Requirements
 
@@ -137,7 +169,9 @@ doc コメントの警告、examples と livetest の範囲の限定）を定め
 - シリアル番号以外での対象の指定、実行の一覧取得（どちらも API に無い）
 - `fields[mdmCommandExecutions]` による応答属性の絞り込み
 - `examples/write-test` へのコマンド実行の追加
-- 破壊的なコマンド（`ERASE_DEVICE` / `CLEAR_PASSCODE` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD` / `DEVICE_LOCK`）の実機確認
+- Mac 向けのコマンド（`DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`）の実機確認（Mac を用意しないため。`DEVICE_LOCK` は DocC 上 Mac / Apple Vision Pro 向け）
+- `ERASE_DEVICE` / `CLEAR_PASSCODE` の実機確認のうち、Requirement 8 の使い捨ての iPhone 1 台以外の端末を対象にするもの
+- 消去後の設定アシスタントの操作と再登録の自動待機（人が操作し、確認は 8.15 の読み取りで別途行う）
 - `keyType` の値の定数化と、コマンド種別とパラメータの組み合わせの検証（DocC に値の一覧が無いため）
 
 ## Open Questions
@@ -151,3 +185,8 @@ DocC で確定しなかった点。設計の仮案は [design.md](./design.md) �
 5. `ROTATE_FILE_VAULT_KEY` の `keyType` の値、`SET_FIRMWARE_PASSWORD` での `password` と `newPassword` の使い分け
 6. `DEVICE_LOCK`（Mac）の解除用 PIN の扱い（`MdmCommandParams` に PIN が無い）
 7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、エラー応答か）
+8. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか（DocC は「エスクロー済みのアンロックトークンが必要」と書くが、API に確かめる項目が無い）
+9. `ERASE_DEVICE` の `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値（DocC に記述が無い）
+10. 消去後に端末が `mdmDevices` に残るか・設定アシスタントの後に戻るか、`lastEnrollment` / `deviceEraseStatus` / `deviceName` が変わるか
+11. 端末で変更した端末名が、`mdmDeviceDetails` の `deviceName` にいつ反映されるか（目印の確認に使う）
+12. 組織の端末管理サービスによるアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
