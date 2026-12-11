@@ -112,9 +112,11 @@ livetest は 4 段に分ける。1〜3 段目（Req 6）は可逆なコマンド
 3. Where コマンド送信を許可する環境変数が設定されている場合, the livetest Suite shall 組織に無いシリアル宛てに `PLAY_LOST_MODE_SOUND` を実行し、応答（201 かエラーか、`devicesAccepted` / `devicesRejected`、続けて取得した `statusSummary` / `perDeviceStatus`）を記録する
 4. Where コマンド送信を許可する環境変数と紛失モード用のシリアルが両方設定されている場合, the livetest Suite shall その端末で紛失モードの有効化・音の再生・解除を、各段階で全端末の応答を待ってから順に行う
 5. If 紛失モード用の端末が監視下でないか、既に紛失モードのとき, the livetest Suite shall コマンドを送らずにスキップする
-6. If 紛失モードの有効化を送った後にテストが失敗または中断したとき, the livetest Suite shall 後始末で紛失モードの解除を送る
+6. If 紛失モードの有効化を送った後、解除を確認できないままテストが終わるとき（有効化が受け付けられたか不明な場合を含み、6.9 の場合を除く）, the livetest Suite shall 後始末で紛失モードの解除を送る
 7. The livetest Suite shall `PLAY_LOST_MODE_SOUND` / `ENABLE_LOST_MODE` / `DISABLE_LOST_MODE` 以外のコマンド種別を、Requirement 8 の条件を満たす場合を除いて送らない
 8. Where 復旧用の環境変数に端末のシリアルが設定されている場合, the livetest Suite shall その端末へ紛失モードの解除だけを送る
+9. If 紛失モードの有効化が受け付けられなかったと確定したとき（4xx のエラー応答、または受付 0 件・拒否 1 件の応答）, the livetest Suite shall 後始末で解除を送らない
+10. If 後始末で送った解除を確認できないとき, the livetest Suite shall その結果と、復旧用の環境変数を使った解除の手順を出力する
 
 ### Requirement 7: ドキュメント
 
@@ -145,11 +147,12 @@ livetest は 4 段に分ける。1〜3 段目（Req 6）は可逆なコマンド
 10. If 対象端末の情報（シリアルで絞り込んだ端末の一覧、端末の詳細、アクティベーションロックの状態）を取得できないか、一覧が 1 件でないか、取得した端末のシリアルが指定と一致しないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 11. The livetest Suite shall 8.5〜8.10 の確認を、送信の直前にその時点の端末情報で行う
 12. When `ERASE_DEVICE` を送るとき, the livetest Suite shall `preserveDataPlan` と `disallowProximitySetup` を true と明示して送る
-13. When 破壊的なコマンドを送ったとき, the livetest Suite shall 実行の応答（受付数・拒否数、またはエラーのステータスとコード）、待機中に取得した `statusSummary` の推移、端末ごとの `status` と `errorChain` を記録し、成否を判定しない
+13. When 破壊的なコマンドを送ったとき（8.18 の場合を除く）, the livetest Suite shall 実行の応答（受付数・拒否数、またはエラーのステータスとコード）、待機中に取得した `statusSummary` の推移、端末ごとの `status` と `errorChain` を記録し、成否を判定しない
 14. When 破壊的なコマンドの待機を終えたとき, the livetest Suite shall 送信前と送信後の端末の詳細（端末名・最終登録日時・最終チェックイン日時・消去状態・紛失モードの状態）を記録し、成否を判定しない
 15. Where 対象シリアルが設定され、破壊的なコマンドの種別が設定されていない場合, the livetest Suite shall コマンドを送らずに、その端末の詳細とアクティベーションロックの状態を記録する（消去後の再登録の確認に使う）
 16. The livetest の README shall 4 段目の対象端末の準備手順（端末名に目印を含める、パスコードを設定する、個人の Apple アカウントでサインインしない）、有効化方法、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認手順を記載する
 17. The livetest Suite shall Mac 向けのコマンド（`DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`）を送らない
+18. If 破壊的なコマンドが受け付けられたか不明なとき（5xx のエラー応答、応答を受け取れない、応答を解析できない）, the livetest Suite shall 再送せずにテストを失敗させる
 
 ## Non-Functional Requirements
 
@@ -190,3 +193,4 @@ DocC で確定しなかった点。設計の仮案は [design.md](./design.md) �
 10. 消去後に端末が `mdmDevices` に残るか・設定アシスタントの後に戻るか、`lastEnrollment` / `deviceEraseStatus` / `deviceName` が変わるか
 11. 端末で変更した端末名が、`mdmDeviceDetails` の `deviceName` にいつ反映されるか（目印の確認に使う）
 12. 組織の端末管理サービスによるアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
+13. 紛失モードでない端末（有効化が届いていない端末を含む）へ `DISABLE_LOST_MODE` を送ったときの応答と、端末の挙動

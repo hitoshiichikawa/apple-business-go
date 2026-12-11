@@ -34,36 +34,38 @@ Task 6 は #66 で追加された `IsSupervised` / `ListMdmDevicesFiltered` を�
 - [ ] 6. livetest を追加する
 - [ ] 6.1 1〜3 段目（404 の確認と可逆なコマンド）を追加する (P)
   - `livetest/mdmcommands_live_test.go`: `TestMdmCommandExecution_BogusID_IsNotFound` / `TestMdmCommand_UnknownSerial` / `TestMdmCommand_LostModeCycle` / `TestMdmCommand_RecoverLostMode`、許可リスト付きの `sendLiveCommand`（この時点では紛失モード系の 3 種だけを送り、それ以外はすべて拒否する）
+  - 送信の結果を「受け付けられた / 受け付けられていない / 不明」に分ける `classifyMdmSend` と、その表駆動テスト `TestClassifyMdmSend`（認証情報なしで動く）。`*APIError` でも 5xx は「不明」にする
+  - `TestMdmCommand_LostModeCycle` の後始末は、`ENABLE_LOST_MODE` を**送る前に**登録する。「受け付けられていない」か「解除済み」のときだけ解除を送らない。解除を確認できなければ復旧の手順を出力する
   - 環境変数 `AXM_LIVETEST_MDM_COMMANDS` / `AXM_LIVETEST_LOST_MODE_SERIAL` / `AXM_LIVETEST_LOST_MODE_RECOVER` で段階的に有効にする
   - `go vet -tags livetest ./livetest` が通る
-  - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 8.17_
+  - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 6.10, 8.17_
   - _Boundary: MdmCommands Livetest_
   - _Depends: 4_
 - [ ] 6.2 4 段目（破壊的なコマンド、使い捨ての iPhone 1 台）を追加する (P)
   - `checkDestructiveTarget`（design の確認 1〜7。満たさなければ送らずに `t.Fatalf`）と、15 秒ごとに状態を記録する `observeExecution`
   - `sendLiveCommand` の許可リストに `CLEAR_PASSCODE` / `ERASE_DEVICE` を加える。条件は、`AXM_LIVETEST_DESTRUCTIVE` の値と一致する 1 種だけ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` の 1 台だけ、送信直前の `checkDestructiveTarget` を通ったこと。Mac 向けの 4 種は引き続き拒否する
-  - `TestMdmCommand_Destructive`（1 回の実行で 1 種類。`ERASE_DEVICE` は `preserveDataPlan` / `disallowProximitySetup` を true で送る。応答・`statusSummary` の推移・`perDeviceStatus`・前後のスナップショットは記録のみ）
+  - `TestMdmCommand_Destructive`（1 回の実行で 1 種類。`ERASE_DEVICE` は `preserveDataPlan` / `disallowProximitySetup` を true で送る。応答・`statusSummary` の推移・`perDeviceStatus`・前後のスナップショットは記録のみ。受け付けられたか不明なときは、再送せずに失敗させる）
   - `TestMdmCommand_DestructiveFollowUp`（シリアルだけが設定されているとき。読み取りのみ）
   - 本タスクではコマンドを実行しない（コードと `go vet -tags livetest ./livetest` まで。実機は 8.2）
-  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12, 8.13, 8.14, 8.15, 8.17_
+  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12, 8.13, 8.14, 8.15, 8.17, 8.18_
   - _Boundary: MdmCommands Livetest_
   - _Depends: 6.1_
 - [ ] 6.3 `livetest/README.md` を更新する (P)
-  - 1〜3 段目: 有効化方法・送るコマンド・`-timeout 30m`・紛失モードが残ったときの復旧手順
+  - 1〜3 段目: 有効化方法・送るコマンド・`-timeout 30m`・紛失モードが残ったときの復旧手順（Ctrl-C や `-timeout` の超過では後始末が動かないことを含む）
   - 4 段目: 端末の準備（端末名に `LIVETEST-WIPE` を含める、パスコードを設定する、個人の Apple アカウントでサインインしない、消えて困るデータを入れない）、`TestMdmCommand_DestructiveFollowUp` による準備の確認、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認、結果が不明なときの確かめ方
   - _Requirements: 7.4, 8.16_
   - _Boundary: MdmCommands Livetest_
   - _Depends: 6.2_
 - [ ] 7. ドキュメントを更新する (P)
   - `docs/apple-business-api-reference.md` §3.7、`docs/apple-business-api-datatypes.md` の MdmCommand 系の型、`README.md`、`CHANGELOG.md`、`ROADMAP.md`
-  - DocC で確定したものは 📄、確定しなかった点（design の表の 1〜12）は ❓ で書く
+  - DocC で確定したものは 📄、確定しなかった点（design の表の 1〜13）は ❓ で書く
   - _Requirements: 7.1, 7.2_
   - _Boundary: Docs_
   - _Depends: 5_
 - [ ] 8. 実機で確認し、結果を文書に反映する
 - [ ] 8.1 1〜3 段目を確認する
   - **実行前に、ユーザーへ最終確認を取る**（送る段階、紛失モードを試す端末のシリアル、実行する時間帯）。許可の範囲は「可逆なコマンドまで」（2026-12-09）。この段では破壊的なコマンドを送らない
-  - 確認できた挙動を docs の ✅（demo、日付）にする。観測値（確定しなかった点 1〜4・7 の答え）は `impl-notes.md` に記録する
+  - 確認できた挙動を docs の ✅（demo、日付）にする。観測値（確定しなかった点 1〜4・7 の答え。13 は後始末で観測できたときだけ）は `impl-notes.md` に記録する
   - 観測が design の仮案と食い違ったら、spec を書き換えずに PR 本文の「確認事項」に挙げる
   - _Requirements: 7.3_
   - _Depends: 6.3, 7_

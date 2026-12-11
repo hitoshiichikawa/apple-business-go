@@ -173,7 +173,8 @@ README.md / CHANGELOG.md / ROADMAP.md  # 変更
 | 5.3, 5.4, 5.5, 5.6 | doc コメント | Reviewer の確認 |
 | 5.7 | `examples/` を変更しない | Reviewer の確認（`grep ExecuteMdmCommand examples/` が空） |
 | 5.8 | Example に `// Output:` を書かない | Reviewer の確認 |
-| 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8 | `livetest/mdmcommands_live_test.go`（1〜3 段目、`sendLiveCommand` の許可リスト） | livetest |
+| 6.1, 6.2, 6.3, 6.4, 6.5, 6.7, 6.8 | `livetest/mdmcommands_live_test.go`（1〜3 段目、`sendLiveCommand` の許可リスト） | livetest |
+| 6.6, 6.9, 6.10 | `TestMdmCommand_LostModeCycle` の後始末（有効化の送信前に登録し、`classifyMdmSend` の判定で解除を送るかを決める） | `TestClassifyMdmSend`（判定の表）/ Reviewer の確認 |
 | 8.1, 8.2, 8.3, 8.4 | 4 段目の環境変数（`AXM_LIVETEST_DESTRUCTIVE` に種別を 1 つ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` にシリアルを 1 つ） | livetest（不正な値で Fatal） |
 | 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11 | `checkDestructiveTarget`（`sendLiveCommand` が破壊的な種別の送信直前に必ず呼ぶ） | livetest / Reviewer の確認 |
 | 8.12 | `ERASE_DEVICE` の `Params`（両方 true） | Reviewer の確認 |
@@ -181,6 +182,7 @@ README.md / CHANGELOG.md / ROADMAP.md  # 変更
 | 8.15 | `TestMdmCommand_DestructiveFollowUp`（読み取りのみ） | livetest |
 | 8.16 | `livetest/README.md` の 4 段目の節 | Reviewer の確認 |
 | 8.17 | `sendLiveCommand` の許可リスト（Mac 向けの 4 種は常に拒否） | Reviewer の確認 |
+| 8.18 | `TestMdmCommand_Destructive` の手順 3（`classifyMdmSend` が「不明」なら再送せずに失敗） | `TestClassifyMdmSend` / Reviewer の確認 |
 | 7.1, 7.2, 7.3, 7.4 | Docs | Reviewer の確認 |
 | NFR 1.1, NFR 1.2, NFR 1.3, NFR 2.1 | 追加のみ・標準ライブラリのみ・英語の doc・対象ファイルの限定 | `go build` / Reviewer |
 
@@ -381,7 +383,8 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
 | 4 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_DESTRUCTIVE=<種別>` ＋ `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` | `TestMdmCommand_Destructive`（Req 8。下の「4 段目」） |
 | （4 の読み取り） | `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` のみ | `TestMdmCommand_DestructiveFollowUp`。コマンドは送らない（Req 8.15） |
 
-**送信可能な種別の許可リスト（Req 6.7 / 8.2 / 8.17）**: テストからの送信はすべて `sendLiveCommand(t, svc, in)` を通す。
+**送信可能な種別の許可リスト（Req 6.7 / 8.2 / 8.17）**: テストからの送信はすべて
+`sendLiveCommand(ctx, t, svc, in) (*devices.MdmCommandExecution, error)` を通す。
 `AXM_LIVETEST_MDM_COMMANDS` が `1` でなければ `t.Skip` する（Req 6.2 の二重の守り。4 段目でも同じ）。
 
 | 種別 | `sendLiveCommand` が送る条件 |
@@ -391,6 +394,17 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
 | それ以外（Mac 向けの `DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`、未知の種別） | 送らない（`t.Fatalf`） |
 
 破壊的な種別の確認を `sendLiveCommand` の中で行うのは、呼び出し側のテストが確認を書き忘れても送れないようにするため。
+
+**送信の結果の判定 `classifyMdmSend(exec, err)`（Req 6.6 / 6.9 / 8.18）**: 送信がエラーになっても、Apple 側では
+受け付けられていることがある。3 段目の後始末と 4 段目は、`err != nil` だけで判断せず、次の 3 つに分ける。
+「不明」を既定にし、受け付けられなかったと言い切れるものだけを除く。
+
+| 送信の結果 | 判定 | 根拠 |
+|---|---|---|
+| `*applebusiness.APIError` で 4xx（再送が尽きた 429 を含む） | 受け付けられていない | コアの再送方針と同じ前提（429 は「処理されなかった」） |
+| 201 で `DevicesAccepted == 0` かつ `DevicesRejected == 1` | 受け付けられていない | 対象は 1 台 |
+| 201 で `DevicesAccepted == 1` | 受け付けられた | 同上 |
+| それ以外: `*applebusiness.APIError` で **5xx**、ネットワークエラー、ctx の期限切れ、応答の解析の失敗、201 だが受付数も拒否数も 0 | **不明** | POST の 5xx は「処理済みの可能性がある」ため、コアは再送せずに `*APIError` を返す。`*APIError` であることは、拒否の確定を意味しない |
 
 **各テスト**:
 
@@ -403,10 +417,19 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
   なったか。確定しなかった点 3・4・7 の答えになる。
 - `TestMdmCommand_LostModeCycle`:
   1. `MdmDeviceDetails(serial)` で `IsSupervised`（#66 で追加）と `LostModeStatus == LostModeDisabled` を確かめる。満たさなければ Skip（Req 6.5）。`LastCheckInDateTime` をログに出す。
-  2. `ENABLE_LOST_MODE`（`message` に livetest である旨と自動で解除される旨）。受け付けられたら直ちに `t.Cleanup` で `DISABLE_LOST_MODE` を登録する（Req 6.6。本体で解除に成功したら送らない。後始末は `context.Background()` から作った独自の期限で行う）。`devicesAccepted == 1` を確認し、待機（期限 5 分）して `acknowledged == 1` を確認する。
-  3. `PLAY_LOST_MODE_SOUND` を送り、待機して結果を記録する。
-  4. `DISABLE_LOST_MODE` を送り、待機して `acknowledged == 1` を確認する。
-  5. `MdmDeviceDetails` の `LostModeStatus` を記録する（端末の報告が遅れることがあるため判定しない）。
+  2. **有効化を送る前に**、`t.Cleanup` で後始末を登録する（下の「後始末」。Req 6.6）。1 の Skip より後に登録するので、何も送っていないときには動かない。
+  3. `ENABLE_LOST_MODE`（`message` に livetest である旨と自動で解除される旨）を送り、`classifyMdmSend` の判定を後始末と共有する変数に入れる。変数の初期値は「不明」。「受け付けられた」以外なら `t.Fatalf` し、有効化は再送しない。受け付けられたら、待機（期限 5 分）して `acknowledged == 1` を確認する。
+  4. `PLAY_LOST_MODE_SOUND` を送り、待機して結果を記録する。
+  5. `DISABLE_LOST_MODE` を送り、待機して `acknowledged == 1` を確認する。確認できたら「解除済み」とする。
+  6. `MdmDeviceDetails` の `LostModeStatus` を記録する（端末の報告が遅れることがあるため判定しない）。
+
+  後始末（Req 6.6 / 6.9 / 6.10）:
+  - 「解除済み」か、有効化が「受け付けられていない」なら、何も送らない。
+  - それ以外（「受け付けられた」「不明」）なら、`DISABLE_LOST_MODE` を送って待機する。本体の ctx は切れていることがあるので、`context.Background()` から作った独自の期限（5 分）を使う。
+  - `LostModeStatus` を見て送信を省くことはしない。端末の報告は遅れるので、`DISABLED` でも、有効化がこれから届くことがある。
+  - 結果（エラー、受付数・拒否数、`perDeviceStatus`）を記録する。`acknowledged == 1` を確認できなければ、`AXM_LIVETEST_LOST_MODE_RECOVER` での解除の手順を出力する。有効化が「受け付けられた」ときは `t.Errorf`、「不明」のときは記録のみにする（紛失モードでない端末への解除の挙動が ❓ 点 13 のため。テストは手順 3 で失敗している）。
+  - 「結果が不明なら再送しない」（Req 5.1 / 5.3）とは矛盾しない。送るのは有効化の再送ではなく、戻すための別のコマンドである。
+  - `t.Cleanup` は、プロセスの強制終了（Ctrl-C など）と `go test -timeout` の超過では動かない。その場合は `TestMdmCommand_RecoverLostMode` で復旧する（README に書く）。
 - `TestMdmCommand_RecoverLostMode`: 指定の端末へ `DISABLE_LOST_MODE` だけを送り、待機して結果を記録する。紛失モードが残ったときの復旧用。
 
 **実行条件と README**: 3 段目は 3 段階の待機があるので `go test -timeout 30m` を README に書く。最近チェックインした
@@ -457,7 +480,10 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
 2. 送る（`sendLiveCommand` の中で `checkDestructiveTarget` → 送信）。
    - `CLEAR_PASSCODE`: `Params` なし。
    - `ERASE_DEVICE`: `Params` の `PreserveDataPlan` / `DisallowProximitySetup` に true を指すポインタを入れる（Req 8.12。値の理由は下の表）。
-3. 実行の応答を記録する。`*applebusiness.APIError` ならステータスとコードを記録して終える（記録のみ。全対象が拒否されたときの応答は ❓ 点 7）。それ以外のエラー（ネットワークなど）は `t.Errorf`（実行されたか分からないことを README に書き、再実行の前に端末を確かめる）。
+3. 実行の応答を記録し、`classifyMdmSend` で分ける。
+   - 受け付けられていない: ステータスとコード（または拒否数）を記録して終える（記録のみ。全対象が拒否されたときの応答は ❓ 点 7）。
+   - 受け付けられた: 手順 4 へ進む。
+   - 不明（5xx を含む）: `t.Errorf` し、**再送しない**（Req 8.18）。実行 ID があれば手順 4 へ、無ければ手順 5 へ進む。再実行の前に端末を確かめることを README に書く。
 4. `observeExecution(t, svc, id, interval, timeout)` で、15 秒ごとに `GetMdmCommandExecution` を呼び、`statusSummary` が変わるたびに記録する。`pending == 0`、`error` が空でない、期限（`CLEAR_PASSCODE` は 5 分、`ERASE_DEVICE` は 10 分）のいずれかで終える。最後に `perDeviceStatus`（`status` / `respondedAtDateTime` / `errorChain`）を記録する（Req 8.13）。期限切れも記録のみ。
    - `PollMdmCommandExecution` を使わないのは、推移を記録するため（`Poll` は最後の状態しか返さない）。終了条件は `mdmCommandExecutionDone` と同じものをテスト側に書く。`Poll` の実機確認は 3 段目が担う。
    - 間隔を 15 秒にするのは、✅ demo の 429（`Retry-After: 60`）を避けるため。
@@ -495,7 +521,7 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
   `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` で 1 回。どちらも `-run 'TestMdmCommand_Destructive$' -timeout 20m`
 - 消去後: 人が設定アシスタントを進める。再登録は `TestMdmCommand_DestructiveFollowUp` で確かめる。もう一度試すときは、
   端末名の目印とパスコードを設定し直す
-- 送信がネットワークエラーなどで結果不明になったとき: 再実行の前に `TestMdmCommand_DestructiveFollowUp` で端末の状態を確かめる
+- 送信の結果が不明になったとき（5xx、ネットワークエラー、応答の解析の失敗）: 再実行の前に `TestMdmCommand_DestructiveFollowUp` で端末の状態を確かめる
 
 ### Docs
 
@@ -543,6 +569,7 @@ Attributes の各フィールドには `omitempty` を付ける（既存の応�
 | 10 | 消去の既定値と消去後の端末 | `preserveDataPlan` / `disallowProximitySetup` に既定値の記述なし。消去後の mdmDevices の扱いの記述なし | livetest では両方 true を明示する。消去後は記録のみ（`DeviceEraseStatus` / `LastEnrollment` / 一覧に残るか） | 4 段目（`ERASE_DEVICE`）の前後のスナップショットと `TestMdmCommand_DestructiveFollowUp` |
 | 11 | 端末名の変更の反映先 | `deviceName` の説明のみ。✅ #66: 詳細と一覧で値が異なる | 目印は詳細と一覧のどちらで一致してもよい | `TestMdmCommand_DestructiveFollowUp`（準備の確認）。どちらにも出ない場合は 4 段目を実行できないので、実装 PR の確認事項で代わりの照合（例: 端末の UDID を別の環境変数で渡して `UDID` と照合）を諮る |
 | 12 | 種別 `MDM` のアクティベーションロックがある端末の消去 | `ActivationLockType` に `MDM` がある。消去後に組織側で解除されるかの記述なし | 確認 7 は `USER` だけを拒否し、`MDM` は記録して進める | 4 段目の前後のスナップショット |
+| 13 | 紛失モードでない端末への `DISABLE_LOST_MODE` | "Take an iPhone or iPad out of Lost Mode." のみ。紛失モードでないときの扱いの記述なし | 3 段目の有効化の結果が「不明」のとき、後始末で送ることがある。結果は記録のみ | `TestMdmCommand_LostModeCycle` の後始末（「不明」になったときだけ観測できる。確かめるために故意には送らない） |
 
 livetest の結果が仮案と食い違った場合（例: 拒否された端末が `pending` に残り続ける）は、実装 PR で
 spec を書き換えず、PR 本文の「確認事項」に挙げる（CLAUDE.md の実装 PR の規約）。
@@ -598,7 +625,9 @@ SDK はログを出さない（既存どおり）。
   `DeadlineExceeded`（4.5）。2 回目の取得が 404 で、1 回目の状態とエラー（4.6）。
   `mdmCommandPollDefaultInterval` を 1ms に差し替えて `interval = 0` が動く（4.7）
 - **Example**: `ExampleService_ExecuteMdmCommand` はコンパイルだけ（5.8）
-- **livetest**: 上の 6 テスト（1〜3 段目の 4 つと、4 段目の 2 つ）。単体テストでは検証しない。`checkDestructiveTarget` と
+- **livetest**: 上の 6 テスト（1〜3 段目の 4 つと、4 段目の 2 つ）。ほかに、`classifyMdmSend` の判定の表を確かめる
+  `TestClassifyMdmSend`（4xx / 429 / 5xx / ネットワークエラー / 解析の失敗 / 201 の受付・拒否・両方 0）を同じファイルに置く。
+  純粋な関数なので、認証情報が無くても `go test -tags livetest ./livetest -run TestClassifyMdmSend` で動く。`checkDestructiveTarget` と
   環境変数の解釈は livetest のタグの中にあるので単体テストを持たない。代わりに、4 段目の実行前に Reviewer が
   確認 1〜7 と許可リストをコードで確かめ、`TestMdmCommand_DestructiveFollowUp`（送信なし）で確認に使う値を実機で見る
 - **全体**: `go build ./...` / `go vet ./...` / `go test -race ./...` / `golangci-lint run` / `go vet -tags livetest ./livetest`
