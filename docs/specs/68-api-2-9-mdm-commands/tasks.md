@@ -42,17 +42,18 @@ Task 6 は #66 で追加された `IsSupervised` / `ListMdmDevicesFiltered` を�
   - _Boundary: MdmCommands Livetest_
   - _Depends: 4_
 - [ ] 6.2 4 段目（破壊的なコマンド、使い捨ての iPhone 1 台）を追加する (P)
-  - `checkDestructiveTarget`（design の確認 1〜7。満たさなければ送らずに `t.Fatalf`）と、15 秒ごとに状態を記録する `observeExecution`
-  - `sendLiveCommand` の許可リストに `CLEAR_PASSCODE` / `ERASE_DEVICE` を加える。条件は、`AXM_LIVETEST_DESTRUCTIVE` の値と一致する 1 種だけ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` の 1 台だけ、送信直前の `checkDestructiveTarget` を通ったこと。Mac 向けの 4 種は引き続き拒否する
-  - `TestMdmCommand_Destructive`（1 回の実行で 1 種類。`ERASE_DEVICE` は `preserveDataPlan` / `disallowProximitySetup` を true で送る。応答・`statusSummary` の推移・`perDeviceStatus`・前後のスナップショットは記録のみ。受け付けられたか不明なときは、再送せずに失敗させる）
-  - `TestMdmCommand_DestructiveFollowUp`（シリアルだけが設定されているとき。読み取りのみ）
+  - IMEI を照合する `matchIMEI`（空白を除いて比べる。形式が不正、詳細に IMEI が無い、のどちらもエラー。文言に値を入れない）と、その表駆動テスト `TestMatchIMEI`（認証情報なしで動く。IMEI は架空の値）
+  - `checkDestructiveTarget`（design の確認 1〜7。満たさなければ送らずに `t.Fatalf`。端末名は判定に使わない）と、15 秒ごとに状態を記録する `observeExecution`
+  - `sendLiveCommand` の許可リストに `CLEAR_PASSCODE` / `ERASE_DEVICE` を加える。条件は、`AXM_LIVETEST_DESTRUCTIVE` の値と一致する 1 種だけ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` の 1 台だけ、`AXM_LIVETEST_DESTRUCTIVE_IMEI` の値を使った送信直前の `checkDestructiveTarget` を通ったこと。Mac 向けの 4 種は引き続き拒否する
+  - `TestMdmCommand_Destructive`（1 回の実行で 1 種類。`ERASE_DEVICE` は `preserveDataPlan` / `disallowProximitySetup` を true で送る。応答・`statusSummary` の推移・`perDeviceStatus`・前後のスナップショットは記録のみ。スナップショットは項目を指定して出し、IMEI の値を含めない。受け付けられたか不明なときは、再送せずに失敗させる）
+  - `TestMdmCommand_DestructiveFollowUp`（シリアルが設定され、種別が設定されていないとき。読み取りのみ。IMEI の環境変数があれば一致したかも記録し、無くても動く）
   - 本タスクではコマンドを実行しない（コードと `go vet -tags livetest ./livetest` まで。実機は 8.2）
-  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12, 8.13, 8.14, 8.15, 8.17, 8.18_
+  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12, 8.13, 8.14, 8.15, 8.17, 8.18, 8.19, 8.20, 8.21_
   - _Boundary: MdmCommands Livetest_
   - _Depends: 6.1_
 - [ ] 6.3 `livetest/README.md` を更新する (P)
   - 1〜3 段目: 有効化方法・送るコマンド・`-timeout 30m`・紛失モードが残ったときの復旧手順（Ctrl-C や `-timeout` の超過では後始末が動かないことを含む）
-  - 4 段目: 端末の準備（端末名に `LIVETEST-WIPE` を含める、パスコードを設定する、個人の Apple アカウントでサインインしない、消えて困るデータを入れない）、`TestMdmCommand_DestructiveFollowUp` による準備の確認、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認、結果が不明なときの確かめ方
+  - 4 段目: 端末の準備（パスコードを設定する、個人の Apple アカウントでサインインしない、消えて困るデータを入れない）、IMEI を iPhone の「設定 > 一般 > 情報」から書き写す手順（API の出力から写さないことと、その理由）、環境変数を実行のコマンドにだけ付けて残さないこと、`TestMdmCommand_DestructiveFollowUp` による準備の確認、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認、結果が不明なときの確かめ方
   - _Requirements: 7.4, 8.16_
   - _Boundary: MdmCommands Livetest_
   - _Depends: 6.2_
@@ -71,11 +72,11 @@ Task 6 は #66 で追加された `IsSupervised` / `ListMdmDevicesFiltered` を�
   - _Depends: 6.3, 7_
 - [ ]* 8.2 4 段目を使い捨ての iPhone で確認する
   - 端末の用意ができてから行う（2026-12-09 時点で準備中、シリアル未定）。実装 PR のマージまでに用意できなければ、4 段目はコードのレビューだけでマージし、本タスクは後の PR で行う（PR 本文の確認事項に「未実施」と書く）
-  - 準備の確認: `TestMdmCommand_DestructiveFollowUp`（送信なし）で、目印・監視下・製品ファミリ・アクティベーションロックの種別を見る。目印が詳細と一覧のどちらの端末名にも出なければ実行せず、確認事項で代わりの照合を諮る（design の確定しなかった点 11）
+  - 準備の確認: `TestMdmCommand_DestructiveFollowUp`（送信なし）で、IMEI の一致・監視下・製品ファミリ・アクティベーションロックの種別を見る。IMEI が一致しなければ実行せず、シリアルと書き写した IMEI を端末の画面で見直す
   - **送信のたびに、ユーザーの許可を取る**（シリアル、種別、時間帯）。1 回の許可で送るのは 1 種類だけ。順序は `CLEAR_PASSCODE` → 端末でパスコードが外れたかを人が見る → 改めて許可を取って `ERASE_DEVICE`
   - 消去後、人が設定アシスタントを進めた後に、`TestMdmCommand_DestructiveFollowUp` で再登録（一覧に戻ったか、`LastEnrollment` が変わったか）を見る
-  - 観測値（確定しなかった点 9・10・12、`perDeviceStatus` の `status` の値、`statusSummary` の推移）を `impl-notes.md` に記録し、確認できた挙動を docs の ✅ にする
-  - _Requirements: 7.3, 8.13, 8.14, 8.15_
+  - 観測値（確定しなかった点 9・10・12、11 は端末名の変更が API に出たときだけ、`perDeviceStatus` の `status` の値、`statusSummary` の推移）を `impl-notes.md` に記録し、確認できた挙動を docs の ✅ にする
+  - _Requirements: 7.3, 8.13, 8.14, 8.15, 8.21_
   - _Depends: 6.3, 7_
 - [ ] 9. 全体の検証
   - `go build ./...` / `go vet ./...` / `go test -race ./...` / `golangci-lint run` / `gofmt -l` が差分なし

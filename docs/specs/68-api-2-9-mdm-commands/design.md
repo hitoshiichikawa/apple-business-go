@@ -28,7 +28,7 @@ Apple Business API 2.9 のデバイス管理コマンドを、`devices` パッ�
   - 全端末の応答までの待機を、DocC に根拠のある終了条件で提供する
   - 破壊的なコマンドの誤送信を防ぐ手当て（送信前の検証・再送しない・警告・examples と livetest の範囲の限定）
   - DocC で確定しなかった点を ❓ と明示し、livetest で確かめる手段を用意する
-  - 取り消せないコマンドの実機確認を、目印を付けた使い捨ての iPhone 1 台に閉じ込める（シリアルの打ち間違いで他の端末を消さない）
+  - 取り消せないコマンドの実機確認を、シリアルと IMEI の両方で照合した使い捨ての iPhone 1 台に閉じ込める（シリアルの打ち間違いで他の端末を消さない）
 - **Non-Goals**
   - コマンドごとの専用メソッド（`EraseDevices` など）。入口を 1 つにし、呼び出し側が種別の定数を明示的に書く形にする
   - 実行の一覧取得、シリアル以外での対象の指定（API に無い）
@@ -175,14 +175,15 @@ README.md / CHANGELOG.md / ROADMAP.md  # 変更
 | 5.8 | Example に `// Output:` を書かない | Reviewer の確認 |
 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.7, 6.8 | `livetest/mdmcommands_live_test.go`（1〜3 段目、`sendLiveCommand` の許可リスト） | livetest |
 | 6.6, 6.9, 6.10 | `TestMdmCommand_LostModeCycle` の後始末（有効化の送信前に登録し、`classifyMdmSend` の判定で解除を送るかを決める） | `TestClassifyMdmSend`（判定の表）/ Reviewer の確認 |
-| 8.1, 8.2, 8.3, 8.4 | 4 段目の環境変数（`AXM_LIVETEST_DESTRUCTIVE` に種別を 1 つ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` にシリアルを 1 つ） | livetest（不正な値で Fatal） |
-| 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11 | `checkDestructiveTarget`（`sendLiveCommand` が破壊的な種別の送信直前に必ず呼ぶ） | livetest / Reviewer の確認 |
+| 8.1, 8.2, 8.3, 8.4, 8.19 | 4 段目の環境変数（`AXM_LIVETEST_DESTRUCTIVE` に種別を 1 つ、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` にシリアルを 1 つ、`AXM_LIVETEST_DESTRUCTIVE_IMEI` に IMEI を 1 つ） | livetest（不正な値で Fatal）/ `TestMatchIMEI`（IMEI の形式） |
+| 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11 | `checkDestructiveTarget`（`sendLiveCommand` が破壊的な種別の送信直前に必ず呼ぶ。IMEI の照合は `matchIMEI`） | `TestMatchIMEI`（8.5、8.10 の IMEI の部分）/ livetest / Reviewer の確認 |
 | 8.12 | `ERASE_DEVICE` の `Params`（両方 true） | Reviewer の確認 |
 | 8.13, 8.14 | `TestMdmCommand_Destructive` の `observeExecution` と前後のスナップショット（記録のみ） | livetest |
-| 8.15 | `TestMdmCommand_DestructiveFollowUp`（読み取りのみ） | livetest |
+| 8.15, 8.21 | `TestMdmCommand_DestructiveFollowUp`（読み取りのみ。IMEI の環境変数があれば一致したかも記録する） | livetest |
 | 8.16 | `livetest/README.md` の 4 段目の節 | Reviewer の確認 |
 | 8.17 | `sendLiveCommand` の許可リスト（Mac 向けの 4 種は常に拒否） | Reviewer の確認 |
 | 8.18 | `TestMdmCommand_Destructive` の手順 3（`classifyMdmSend` が「不明」なら再送せずに失敗） | `TestClassifyMdmSend` / Reviewer の確認 |
+| 8.20 | `matchIMEI` のエラー文言に値を入れない。スナップショットは項目を指定して出し、IMEI を含めない | `TestMatchIMEI`（エラー文言に値が無い）/ Reviewer の確認 |
 | 7.1, 7.2, 7.3, 7.4 | Docs | Reviewer の確認 |
 | NFR 1.1, NFR 1.2, NFR 1.3, NFR 2.1 | 追加のみ・標準ライブラリのみ・英語の doc・対象ファイルの限定 | `go build` / Reviewer |
 
@@ -380,8 +381,8 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
 | 2 | `AXM_LIVETEST_MDM_COMMANDS=1` | `TestMdmCommand_UnknownSerial`（Req 6.3） |
 | 3 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_SERIAL=<シリアル>` | `TestMdmCommand_LostModeCycle`（Req 6.4–6.6） |
 | （3 の復旧用） | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル>` | `TestMdmCommand_RecoverLostMode`（Req 6.8） |
-| 4 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_DESTRUCTIVE=<種別>` ＋ `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` | `TestMdmCommand_Destructive`（Req 8。下の「4 段目」） |
-| （4 の読み取り） | `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` のみ | `TestMdmCommand_DestructiveFollowUp`。コマンドは送らない（Req 8.15） |
+| 4 | `AXM_LIVETEST_MDM_COMMANDS=1` ＋ `AXM_LIVETEST_DESTRUCTIVE=<種別>` ＋ `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>` ＋ `AXM_LIVETEST_DESTRUCTIVE_IMEI=<IMEI>` | `TestMdmCommand_Destructive`（Req 8。下の「4 段目」） |
+| （4 の読み取り） | `AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル>`（`AXM_LIVETEST_DESTRUCTIVE_IMEI` は任意） | `TestMdmCommand_DestructiveFollowUp`。コマンドは送らない（Req 8.15 / 8.21） |
 
 **送信可能な種別の許可リスト（Req 6.7 / 8.2 / 8.17）**: テストからの送信はすべて
 `sendLiveCommand(ctx, t, svc, in) (*devices.MdmCommandExecution, error)` を通す。
@@ -439,8 +440,11 @@ iPhone 9 台のうち 6 台の最終チェックインが 1 か月以上前）�
 #### 4 段目: 破壊的なコマンド（使い捨ての iPhone 1 台、Req 8）
 
 ユーザーの決定（2026-12-09、親セッションでの発言）: 破壊的な操作を試す環境として iPhone 1 台を用意する。
-Mac は用意しない。端末は準備中で、シリアルは未定。これは段を設計に加えることへの同意で、demo テナントへ
-コマンドを送る許可ではない。送信は端末の用意ができた後、実行のたびにユーザーの許可を取る（Task 8.2）。
+Mac は用意しない。これは段を設計に加えることへの同意で、demo テナントへコマンドを送る許可ではない。
+送信は端末の用意ができた後、実行のたびにユーザーの許可を取る（Task 8.2）。
+
+ユーザーの決定（2026-12-14、親セッションでの発言）: 対象端末の照合を、端末名からシリアルと IMEI に変える。
+端末で変えた端末名が API に出てこなかったため（点 11）。許可の範囲は設計の変更だけで、コマンドの送信は含まない。
 
 対象は `CLEAR_PASSCODE` と `ERASE_DEVICE` の 2 種。`DEVICE_LOCK` は DocC 上 Mac / Apple Vision Pro 向けなので
 含めない。Mac 向けの 4 種は範囲外（Req 8.17）。
@@ -450,14 +454,16 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
 | `AXM_LIVETEST_MDM_COMMANDS` | `1` | すべての段に共通の送信スイッチ。4 段目でも必須にする（送信の入口を `sendLiveCommand` の 1 つに保つため） |
 | `AXM_LIVETEST_DESTRUCTIVE` | `CLEAR_PASSCODE` または `ERASE_DEVICE` | この実行で送る破壊的なコマンドを 1 種類だけ指定する。他の値（`1` を含む）は送らずに Fatal（Req 8.3） |
 | `AXM_LIVETEST_DESTRUCTIVE_SERIAL` | シリアル 1 つ | 対象端末。空・`,` を含む・空白を含む値は送らずに Fatal（Req 8.4） |
+| `AXM_LIVETEST_DESTRUCTIVE_IMEI` | IMEI 1 つ | 対象端末の照合に使う。人が iPhone の「設定 > 一般 > 情報」から書き写す。途中に空白があってもよい。空白を除いて数字 15 桁でない値（空を含む）は送らずに Fatal（Req 8.19） |
 
 **値で種別を 1 つに絞る理由**: 依頼の例は `AXM_LIVETEST_DESTRUCTIVE=1` だったが、`1` で 2 種をまとめて送る
 形にすると、`CLEAR_PASSCODE` だけを試すつもりの実行で端末が消える。種別を値にすると、1 回の実行で送られる
 のは指定した 1 種だけになり、「実行のたびにユーザーの許可を取る」単位とテストの実行単位が一致する。
-順序（`CLEAR_PASSCODE` を先、`ERASE_DEVICE` を最後）は README と Task 8.2 の手順で守る。`ERASE_DEVICE` の後は
-パスコードも端末名も失われる見込み（❓ 点 10・11）で、準備をやり直さないと次の実行は確認 3 で止まる。
+順序（`CLEAR_PASSCODE` を先、`ERASE_DEVICE` を最後）は README と Task 8.2 の手順で守る。IMEI は端末に
+固有の番号で、消去しても変わらない。そのため、消去して再登録した端末への 2 回目の送信を、確認 3 は止めない。
+止めるのは、実行のたびに許可を取る運用と、環境変数を実行のコマンドにだけ付けて残さない手順（README）である。
 
-**送信前の確認 `checkDestructiveTarget(t, svc, serial)`（Req 8.5–8.11）**: `sendLiveCommand` が破壊的な種別の
+**送信前の確認 `checkDestructiveTarget(t, svc, serial, imei)`（Req 8.5–8.11）**: `sendLiveCommand` が破壊的な種別の
 送信の直前に毎回呼ぶ。1 つでも満たさないか、取得がエラー（403 を含む）なら、送らずに `t.Fatalf` する
 （Skip にしない。シリアルの打ち間違いを、成功に見える Skip で見逃さないため）。
 
@@ -465,18 +471,32 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
 |---|---|---|---|---|
 | 1 | 送信先が 1 台で、`AXM_LIVETEST_DESTRUCTIVE_SERIAL` と一致する | `in.SerialNumbers` | — | 8.1, 8.4 |
 | 2 | `ListMdmDevicesFiltered`（`SerialNumbers: [serial]`）が 1 件で、`SerialNumber` が一致する。`MdmDeviceDetails(serial)` を取得でき、`SerialNumber` が一致する | 一覧・詳細 | ✅ #66: `filter[serialNumber]` が機能し、mdmDevices の ID はシリアル | 8.10 |
-| 3 | 詳細の `DeviceName` か、一覧の `deviceName` のどちらかに `LIVETEST-WIPE` を含む（大文字小文字を区別） | `DeviceName` | ✅ #66: demo では詳細（`iPhone`）と一覧（`iPhone 12`）で値が異なり、出所が違うとみられる。どちらに端末名の変更が反映されるかは ❓（点 11）。どちらも serial で取得した値なので、どちらで一致しても打ち間違いは防げる | 8.5 |
+| 3 | `AXM_LIVETEST_DESTRUCTIVE_IMEI` の値が、詳細の `IMEI` のどれか 1 つと一致する（下の `matchIMEI`）。端末名は見ない | 詳細の `IMEI`（`[]string`） | ✅ demo 2026-12-12: 対象の iPhone の詳細に `imei` が 1 件入っている | 8.5, 8.10 |
 | 4 | `IsSupervised` が true | 詳細 | 📄 API 2.9 | 8.6 |
 | 5 | `LostModeStatus` が `LostModeDisabled` | 詳細 | 📄 `CLEAR_PASSCODE` は紛失モード中は不可。紛失モード中は他のコマンドが 12078 で拒否される | 8.7 |
 | 6 | 一覧の `ProductFamily` が `MdmDeviceProductFamilyIPhone` | 一覧 | ✅ #66: demo の iPhone で `PRODUCT_FAMILY_IPHONE` | 8.8 |
 | 7 | `ActivationLockStatus(serial)` の `LockType` が `ActivationLockTypeUser` でない | アクティベーションロック | 📄 API 2.5（`USER` は個人の Apple アカウントによるロック） | 8.9 |
 
-確認に使った値（端末名・`LastEnrollment`・`LastCheckInDateTime`・`DeviceEraseStatus`・`LostModeStatus`・
-アクティベーションロックの状態）は、送信前のスナップショットとして記録する（Req 8.14）。
+**IMEI の照合 `matchIMEI(want string, got []string) (bool, error)`（Req 8.5 / 8.10 / 8.19 / 8.20）**: 環境変数の値と
+詳細の値の両方から空白（`unicode.IsSpace`）を除いて比べる。
+
+| 入力 | 戻り値 | 4 段目 | 読み取りのテスト |
+|---|---|---|---|
+| `want` が空、または半角数字 15 桁でない | エラー | Fatal（環境変数を読む時点で止まる） | 記録のみ |
+| `got` が 0 件、または半角数字 15 桁でない値を 1 つでも含む | エラー | Fatal | 記録のみ |
+| どれとも一致しない | `false` | Fatal | 記録のみ |
+| どれか 1 つと一致する | `true` | 確認 4 へ進む | 記録のみ |
+
+- エラーの文言には理由と件数だけを書き、IMEI の値を入れない（Req 8.20）。`false` のときに呼び出し側が出すのも「一致しない」と件数だけ。
+- 防げるのは、シリアルの打ち間違いである。別の iPhone を手に取り、シリアルも IMEI もその端末から写した場合は防げない。シリアルには、ユーザーが送信を許可したときの値を使う（Task 8.2）。
+
+端末名・`LastEnrollment`・`LastCheckInDateTime`・`DeviceEraseStatus`・`LostModeStatus`・アクティベーションロックの状態を、
+送信前のスナップショットとして記録する（Req 8.14）。端末名は記録だけで、判定に使わない。IMEI は、一致したかどうかと
+件数だけを記録する。詳細の構造体を `%+v` で丸ごと出すと IMEI も出るので、項目を指定して出す（Req 8.20）。
 
 **`TestMdmCommand_Destructive`**（1 回の実行で 1 種類だけ送る）:
 
-1. 環境変数を読む。`AXM_LIVETEST_MDM_COMMANDS` が `1` でないか、`AXM_LIVETEST_DESTRUCTIVE` が未設定なら Skip（Req 8.2）。値が不正なら Fatal（Req 8.3 / 8.4）。
+1. 環境変数を読む。`AXM_LIVETEST_MDM_COMMANDS` が `1` でないか、`AXM_LIVETEST_DESTRUCTIVE` が未設定なら Skip（Req 8.2）。値が不正なら Fatal（Req 8.3 / 8.4 / 8.19）。
 2. 送る（`sendLiveCommand` の中で `checkDestructiveTarget` → 送信）。
    - `CLEAR_PASSCODE`: `Params` なし。
    - `ERASE_DEVICE`: `Params` の `PreserveDataPlan` / `DisallowProximitySetup` に true を指すポインタを入れる（Req 8.12。値の理由は下の表）。
@@ -496,9 +516,10 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
 
 **`TestMdmCommand_DestructiveFollowUp`**（読み取りのみ、Req 8.15）: `AXM_LIVETEST_DESTRUCTIVE_SERIAL` が設定され、
 `AXM_LIVETEST_DESTRUCTIVE` が未設定のときに実行する。一覧（serial で絞り込み）・詳細・アクティベーションロックの
-状態を記録する。404 や 0 件も記録のみ。用途は 2 つ:
+状態を記録する。404 や 0 件も記録のみ。`AXM_LIVETEST_DESTRUCTIVE_IMEI` があれば、`matchIMEI` の結果（一致したか、
+またはエラーの理由）も記録する。無ければ照合を省き、ほかの記録はそのまま行う（Req 8.21）。用途は 2 つ:
 
-- 準備の確認: 実行の前に、目印が端末名に出ているか、監視下か、ロックの種別を、コマンドを送らずに確かめる
+- 準備の確認: 実行の前に、IMEI が一致するか、監視下か、ロックの種別を、コマンドを送らずに確かめる
 - 消去後の確認: 人が設定アシスタントを進めた後に、端末が mdmDevices に戻ったか、`LastEnrollment` が送信前のスナップショットから変わったかを確かめる（❓ 点 10）
 
 **`ERASE_DEVICE` のパラメータの値（Req 8.12）**: DocC に既定値の記述が無いので、両方を明示する。
@@ -512,15 +533,22 @@ Mac は用意しない。端末は準備中で、シリアルは未定。これ�
 
 **README の 4 段目の節（Req 8.16）**:
 
-- 端末の準備: 監視下で組み込みのデバイス管理サービスに登録された iPhone を使う。端末名に `LIVETEST-WIPE` を
-  含める（設定 > 一般 > 情報 > 名前）。パスコードを設定する（`CLEAR_PASSCODE` の前提）。個人の Apple アカウントで
-  サインインしない（「探す」のアクティベーションロックで、消去後に設定アシスタントで止まらないように）。
-  消えて困るデータを入れない。電源を入れて Wi-Fi につなぎ、チェックインできる状態にする
-- 準備の確認: `AXM_LIVETEST_DESTRUCTIVE_SERIAL` だけを設定して `TestMdmCommand_DestructiveFollowUp` を実行し、目印・監視下・ロックの種別を見る
+- 端末の準備: 監視下で組み込みのデバイス管理サービスに登録された iPhone を使う。パスコードを設定する
+  （`CLEAR_PASSCODE` の前提）。個人の Apple アカウントでサインインしない（「探す」のアクティベーションロックで、
+  消去後に設定アシスタントで止まらないように）。消えて困るデータを入れない。電源を入れて Wi-Fi につなぎ、
+  チェックインできる状態にする
+- IMEI の書き写し: 消す iPhone を手に取り、「設定 > 一般 > 情報」の IMEI を書き写す。同じ画面のシリアルが、送信の許可を
+  取ったシリアルと同じことも見る。**API の出力から写さない**（シリアルを打ち間違えていても、その端末の IMEI と
+  一致してしまい、照合の意味がなくなる）。IMEI が 2 つ表示されるときは、1 つ目を使う。API に両方が入っているとは
+  限らない（❓。✅ demo 2026-12-12: 対象の iPhone の詳細には 1 件）ので、準備の確認で一致しなければ、画面のもう一方を試す。
+  シリアルと IMEI の実値を、リポジトリや PR に書かない
+- 準備の確認: `AXM_LIVETEST_DESTRUCTIVE_SERIAL` と `AXM_LIVETEST_DESTRUCTIVE_IMEI` を設定し、`AXM_LIVETEST_DESTRUCTIVE` は設定せずに
+  `TestMdmCommand_DestructiveFollowUp` を実行し、IMEI の一致・監視下・ロックの種別を見る
 - 実行: `AXM_LIVETEST_DESTRUCTIVE=CLEAR_PASSCODE` で 1 回 → 端末でパスコードが外れたかを見る →
-  `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` で 1 回。どちらも `-run 'TestMdmCommand_Destructive$' -timeout 20m`
+  `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` で 1 回。どちらも `-run 'TestMdmCommand_Destructive$' -timeout 20m`。
+  4 つの環境変数は実行のコマンドにだけ付け、`export` や設定ファイルに残さない（消去して再登録した端末でも IMEI は一致するため）
 - 消去後: 人が設定アシスタントを進める。再登録は `TestMdmCommand_DestructiveFollowUp` で確かめる。もう一度試すときは、
-  端末名の目印とパスコードを設定し直す
+  パスコードを設定し直す
 - 送信の結果が不明になったとき（5xx、ネットワークエラー、応答の解析の失敗）: 再実行の前に `TestMdmCommand_DestructiveFollowUp` で端末の状態を確かめる
 
 ### Docs
@@ -567,7 +595,7 @@ Attributes の各フィールドには `omitempty` を付ける（既存の応�
 | 8 | エラー 12078 が現れる場所 | Important の注記で「12078 で拒否」 | 定数は作らない。`ENABLE_LOST_MODE` の doc コメントに注記を写す | `TestMdmCommand_LostModeCycle` で解除前に別コマンドは送らない（許可リスト外のため）。観測は将来 |
 | 9 | `CLEAR_PASSCODE` のアンロックトークン | "The device needs to have a passcode and an escrowed unlock token"。預かっているかを示す属性は無い | 結果は記録のみ。SDK の doc コメントには DocC の前提を写す | 4 段目（`CLEAR_PASSCODE`）の `perDeviceStatus` / `errorChain` と、端末の目視 |
 | 10 | 消去の既定値と消去後の端末 | `preserveDataPlan` / `disallowProximitySetup` に既定値の記述なし。消去後の mdmDevices の扱いの記述なし | livetest では両方 true を明示する。消去後は記録のみ（`DeviceEraseStatus` / `LastEnrollment` / 一覧に残るか） | 4 段目（`ERASE_DEVICE`）の前後のスナップショットと `TestMdmCommand_DestructiveFollowUp` |
-| 11 | 端末名の変更の反映先 | `deviceName` の説明のみ。✅ #66: 詳細と一覧で値が異なる | 目印は詳細と一覧のどちらで一致してもよい | `TestMdmCommand_DestructiveFollowUp`（準備の確認）。どちらにも出ない場合は 4 段目を実行できないので、実装 PR の確認事項で代わりの照合（例: 端末の UDID を別の環境変数で渡して `UDID` と照合）を諮る |
+| 11 | 端末名の変更の反映 | `deviceName` の説明のみ。✅ demo 2026-12-12（GET のみ）: ユーザーが 8:30 JST より後に端末名を変え、端末は 9:30 JST にチェックインしたが、9:48 JST の時点で詳細は `iPhone`、一覧は機種名のままだった。demo の 9 台すべてで、詳細は `iPhone`、一覧は機種名（marketing name）と同じ値。❓ もっと遅い周期で反映される可能性は残る。iPhone 本体に表示されている名前は確かめていない | 端末名は判定に使わず、記録だけにする。対象端末はシリアルと IMEI で照合する（確認 2・3） | 4 段目の前後のスナップショットと `TestMdmCommand_DestructiveFollowUp` に記録する端末名 |
 | 12 | 種別 `MDM` のアクティベーションロックがある端末の消去 | `ActivationLockType` に `MDM` がある。消去後に組織側で解除されるかの記述なし | 確認 7 は `USER` だけを拒否し、`MDM` は記録して進める | 4 段目の前後のスナップショット |
 | 13 | 紛失モードでない端末への `DISABLE_LOST_MODE` | "Take an iPhone or iPad out of Lost Mode." のみ。紛失モードでないときの扱いの記述なし | 3 段目の有効化の結果が「不明」のとき、後始末で送ることがある。結果は記録のみ | `TestMdmCommand_LostModeCycle` の後始末（「不明」になったときだけ観測できる。確かめるために故意には送らない） |
 
@@ -599,8 +627,9 @@ SDK はログを出さない（既存どおり）。
   本機能では採らない。doc コメントで「入力を `%+v` でログに出さない」と注意する。
 - **誤操作**: 破壊的なコマンドの安全策は上の「安全策」の表のとおり。アプリ層での権限制御と監査を推奨する。
 - **livetest の 4 段目**: 送れるのは使い捨ての iPhone 1 台への 2 種だけ。種別とシリアルを環境変数で 1 つずつ指定し、
-  送信の直前に目印・監視下・紛失モード・製品ファミリ・アクティベーションロックを確かめる（`checkDestructiveTarget`）。
-  テストのログにシリアル・端末名・UDID が出るが、demo テナントの端末であり、既存の livetest も同じ範囲を出力している。
+  送信の直前に IMEI・監視下・紛失モード・製品ファミリ・アクティベーションロックを確かめる（`checkDestructiveTarget`）。
+  テストのログにはシリアルと端末名が出る（demo テナントの端末であり、既存の livetest もシリアルを出力している）。
+  IMEI の値は出さない（Req 8.20）。
 
 ## Testing Strategy
 
@@ -627,8 +656,10 @@ SDK はログを出さない（既存どおり）。
 - **Example**: `ExampleService_ExecuteMdmCommand` はコンパイルだけ（5.8）
 - **livetest**: 上の 6 テスト（1〜3 段目の 4 つと、4 段目の 2 つ）。ほかに、`classifyMdmSend` の判定の表を確かめる
   `TestClassifyMdmSend`（4xx / 429 / 5xx / ネットワークエラー / 解析の失敗 / 201 の受付・拒否・両方 0）を同じファイルに置く。
-  純粋な関数なので、認証情報が無くても `go test -tags livetest ./livetest -run TestClassifyMdmSend` で動く。`checkDestructiveTarget` と
-  環境変数の解釈は livetest のタグの中にあるので単体テストを持たない。代わりに、4 段目の実行前に Reviewer が
+  同じく `matchIMEI` の表を確かめる `TestMatchIMEI` を置く（一致 / 2 件目と一致 / 空白入りで一致 / 不一致 / `want` が空・空白だけ・
+  14 桁・16 桁・数字以外を含む / `got` が 0 件・15 桁でない値を含む / エラー文言に値が無い。IMEI は架空の値を使う）。
+  どちらも純粋な関数なので、認証情報が無くても `go test -tags livetest ./livetest -run 'TestClassifyMdmSend|TestMatchIMEI'` で動く。
+  `checkDestructiveTarget` のほかの確認と、IMEI 以外の環境変数の解釈は livetest のタグの中にあるので単体テストを持たない。代わりに、4 段目の実行前に Reviewer が
   確認 1〜7 と許可リストをコードで確かめ、`TestMdmCommand_DestructiveFollowUp`（送信なし）で確認に使う値を実機で見る
 - **全体**: `go build ./...` / `go vet ./...` / `go test -race ./...` / `golangci-lint run` / `go vet -tags livetest ./livetest`
 

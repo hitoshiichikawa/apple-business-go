@@ -17,7 +17,8 @@ livetest は 4 段に分ける。1〜3 段目（Req 6）は可逆なコマンド
 4 段目（Req 8）は、使い捨ての iPhone 1 台に限って `CLEAR_PASSCODE` と `ERASE_DEVICE` を送る
 （ユーザーの決定 2026-12-09: 破壊的な操作を試す環境として iPhone 1 台を用意する。Mac は用意しない）。
 この決定は段を設計に加えることへの同意であり、コマンドの送信の許可ではない。送信は端末の用意ができた後、
-実行のたびにユーザーの許可を取る。
+実行のたびにユーザーの許可を取る。対象端末は、端末名ではなくシリアルと IMEI の両方で照合する
+（ユーザーの決定 2026-12-14。理由は Open Questions 11）。
 
 仕様の出所は [api-doc の表記](../../apple-business-api-reference.md)に従い、✅ 実機確認済み /
 📄 DocC 確認済み / ❓ 推測 で区別する。本書の要件は 📄 の範囲で書き、❓ の点は Open Questions に置く。
@@ -135,24 +136,27 @@ livetest は 4 段に分ける。1〜3 段目（Req 6）は可逆なコマンド
 
 #### Acceptance Criteria
 
-1. Where コマンド送信を許可する環境変数（Req 6）、破壊的なコマンドの種別を指定する環境変数、対象シリアルを指定する環境変数の 3 つが設定されている場合, the livetest Suite shall 指定された 1 種類のコマンドだけを、その端末 1 台に送る
+1. Where コマンド送信を許可する環境変数（Req 6）、破壊的なコマンドの種別を指定する環境変数、対象シリアルを指定する環境変数、対象 IMEI を指定する環境変数の 4 つが設定されている場合, the livetest Suite shall 指定された 1 種類のコマンドだけを、その端末 1 台に送る
 2. Where 破壊的なコマンドの種別を指定する環境変数が設定されていない場合, the livetest Suite shall `CLEAR_PASSCODE` と `ERASE_DEVICE` を送らない
 3. If 破壊的なコマンドの種別を指定する環境変数の値が `CLEAR_PASSCODE` でも `ERASE_DEVICE` でもないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 4. If 対象シリアルが空、複数（カンマ区切り）、または空白を含むとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
-5. If 対象端末の端末名に固定の目印 `LIVETEST-WIPE` が含まれないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+5. If 対象 IMEI が、対象端末の詳細にある IMEI のどれとも一致しないとき（どちらも空白を除いて比べる）, the livetest Suite shall コマンドを送らずにテストを失敗させる
 6. If 対象端末が監視下でないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 7. If 対象端末が紛失モードのとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 8. If 対象端末が iPhone でないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 9. If 対象端末が個人の Apple アカウントによるアクティベーションロック中のとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
-10. If 対象端末の情報（シリアルで絞り込んだ端末の一覧、端末の詳細、アクティベーションロックの状態）を取得できないか、一覧が 1 件でないか、取得した端末のシリアルが指定と一致しないとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
+10. If 対象端末の情報（シリアルで絞り込んだ端末の一覧、端末の詳細、アクティベーションロックの状態）を取得できないか、一覧が 1 件でないか、取得した端末のシリアルが指定と一致しないか、端末の詳細に IMEI が無いか、空白を除くと数字 15 桁でない IMEI が端末の詳細にあるとき, the livetest Suite shall コマンドを送らずにテストを失敗させる
 11. The livetest Suite shall 8.5〜8.10 の確認を、送信の直前にその時点の端末情報で行う
 12. When `ERASE_DEVICE` を送るとき, the livetest Suite shall `preserveDataPlan` と `disallowProximitySetup` を true と明示して送る
 13. When 破壊的なコマンドを送ったとき（8.18 の場合を除く）, the livetest Suite shall 実行の応答（受付数・拒否数、またはエラーのステータスとコード）、待機中に取得した `statusSummary` の推移、端末ごとの `status` と `errorChain` を記録し、成否を判定しない
 14. When 破壊的なコマンドの待機を終えたとき, the livetest Suite shall 送信前と送信後の端末の詳細（端末名・最終登録日時・最終チェックイン日時・消去状態・紛失モードの状態）を記録し、成否を判定しない
-15. Where 対象シリアルが設定され、破壊的なコマンドの種別が設定されていない場合, the livetest Suite shall コマンドを送らずに、その端末の詳細とアクティベーションロックの状態を記録する（消去後の再登録の確認に使う）
-16. The livetest の README shall 4 段目の対象端末の準備手順（端末名に目印を含める、パスコードを設定する、個人の Apple アカウントでサインインしない）、有効化方法、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認手順を記載する
+15. Where 対象シリアルが設定され、破壊的なコマンドの種別が設定されていない場合（対象 IMEI の設定の有無によらない）, the livetest Suite shall コマンドを送らずに、その端末の詳細とアクティベーションロックの状態を記録する（消去後の再登録の確認に使う）
+16. The livetest の README shall 4 段目の対象端末の準備手順（パスコードを設定する、個人の Apple アカウントでサインインしない）、対象 IMEI を API の出力からではなく端末の画面から書き写す手順、有効化方法、`CLEAR_PASSCODE` → `ERASE_DEVICE` の順に 1 種類ずつ実行する手順、消去後の確認手順を記載する
 17. The livetest Suite shall Mac 向けのコマンド（`DEVICE_LOCK` / `SET_RECOVERY_LOCK` / `ROTATE_FILE_VAULT_KEY` / `SET_FIRMWARE_PASSWORD`）を送らない
 18. If 破壊的なコマンドが受け付けられたか不明なとき（5xx のエラー応答、応答を受け取れない、応答を解析できない）, the livetest Suite shall 再送せずにテストを失敗させる
+19. If 対象 IMEI が、空白を除くと数字 15 桁でないとき（空を含む）, the livetest Suite shall コマンドを送らずにテストを失敗させる
+20. The livetest Suite shall IMEI の値を、ログ・失敗の文面・端末の記録に出力しない（出力するのは、一致したかどうか、形式が正しいかどうか、件数だけ）
+21. Where 対象シリアルと対象 IMEI が設定され、破壊的なコマンドの種別が設定されていない場合, the livetest Suite shall 対象 IMEI が端末の詳細にある IMEI のどれかと一致するかを記録する
 
 ## Non-Functional Requirements
 
@@ -191,6 +195,6 @@ DocC で確定しなかった点。設計の仮案は [design.md](./design.md) �
 8. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか（DocC は「エスクロー済みのアンロックトークンが必要」と書くが、API に確かめる項目が無い）
 9. `ERASE_DEVICE` の `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値（DocC に記述が無い）
 10. 消去後に端末が `mdmDevices` に残るか・設定アシスタントの後に戻るか、`lastEnrollment` / `deviceEraseStatus` / `deviceName` が変わるか
-11. 端末で変更した端末名が、`mdmDeviceDetails` の `deviceName` にいつ反映されるか（目印の確認に使う）
+11. 端末で変更した端末名が、API の `deviceName` に反映されるか、反映されるならいつか（✅ demo 2026-12-12: 変更後のチェックインから約 18 分の時点では、詳細にも一覧にも出ていなかった。もっと遅れて反映される可能性は ❓。このため端末名は対象端末の照合に使わず、記録だけにする）
 12. 組織の端末管理サービスによるアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
 13. 紛失モードでない端末（有効化が届いていない端末を含む）へ `DISABLE_LOST_MODE` を送ったときの応答と、端末の挙動
