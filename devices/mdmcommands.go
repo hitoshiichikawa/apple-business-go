@@ -42,9 +42,15 @@ const (
 	// explicitly.
 	//
 	// In a real tenant the erased device never reported a response: its
-	// status stayed MdmCommandDeviceStatusPending after it was erased and
-	// enrolled again, so PollMdmCommandExecution waits until ctx ends. Check
-	// the device instead (for example MdmDeviceDetails).
+	// status stayed MdmCommandDeviceStatusPending (for 40 minutes, also after
+	// it was erased and enrolled again), so PollMdmCommandExecution waits
+	// until ctx ends. Check the device instead. MdmDeviceDetails returned a
+	// 404 within a second of the command being accepted, and returned the
+	// device again after it enrolled again, with a LastEnrollment later than
+	// before sending. DeviceEraseStatus was NOT_ERASED before and after.
+	// Enrolling again needs someone to go through Setup Assistant on the
+	// device, and once the device waited in Apple Business for an
+	// administrator to approve it; the details stayed 404 until then.
 	MdmCommandEraseDevice = "ERASE_DEVICE"
 
 	// MdmCommandClearPasscode removes the passcode from a supervised iPhone or
@@ -272,7 +278,7 @@ type mdmCommandTarget struct {
 // or a network error is returned without retrying, because the command may
 // already have been accepted; the API cannot list executions, so before
 // sending again, check the devices' state with MdmDeviceDetails (for example
-// DeviceEraseStatus, DeviceLockStatus or LostModeStatus). An API error is
+// LostModeStatus; for MdmCommandEraseDevice see its notes). An API error is
 // returned as *applebusiness.APIError with its status code and error codes.
 func (s *Service) ExecuteMdmCommand(ctx context.Context, in ExecuteMdmCommandInput) (*MdmCommandExecution, error) {
 	if err := validateMdmCommandInput(in); err != nil {
