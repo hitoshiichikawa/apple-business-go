@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
 	"github.com/hitoshiichikawa/apple-business-go/internal/testutil"
@@ -629,5 +630,162 @@ func TestGetMdmCommandExecution_IgnoresUnknownKeys(t *testing.T) {
 	if a := exec.Attributes; a.CommandType != MdmCommandDeviceLock || a.StatusSummary == nil || a.StatusSummary.Pending != 1 ||
 		len(a.PerDeviceStatus) != 1 || a.PerDeviceStatus[0].Status != "Pending" {
 		t.Errorf("attributes = %+v", a)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 待機（Req 4）
+
+// executionBody は statusSummary（summary が空文字列なら無し）と error を持つ取得の応答を作る。
+func executionBody(summary, execErr string) string {
+	attrs := `"commandType":"DEVICE_LOCK"`
+	if summary != "" {
+		attrs += `,"statusSummary":` + summary
+	}
+	if execErr != "" {
+		attrs += `,"error":"` + execErr + `"`
+	}
+	return `{"data":{"type":"mdmCommandExecutions","id":"E1","attributes":{` + attrs + `}}}`
+}
+
+const (
+	summaryPending1 = `{"total":1,"pending":1,"acknowledged":0,"error":0}`
+	summaryPending0 = `{"total":1,"pending":0,"acknowledged":1,"error":0}`
+)
+
+// sequenceAPI は n 回目の取得に bodies[n]（尽きたら最後の要素）を 200 で返す偽の API サーバと Service を返す。
+func sequenceAPI(t *testing.T, bodies ...string) (*fakeAPI, *Service) {
+	t.Helper()
+	f := &fakeAPI{respond: func(n int, _ *http.Request) (int, http.Header, string) {
+		return http.StatusOK, nil, bodies[min(n, len(bodies)-1)]
+	}}
+	return f, New(testutil.NewClient(t, f))
+}
+
+func TestPollMdmCommandExecution_WaitsUntilPendingIsZero(t *testing.T) {
+	// Arrange (4.1 / 4.2 / 4.3): summary 無し → pending 1 → pending 0。
+	f, svc := sequenceAPI(t, executionBody("", ""), executionBody(summaryPending1, ""), executionBody(summaryPending0, ""))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Act
+	exec, err := svc.PollMdmCommandExecution(ctx, "E1", time.Millisecond)
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.Attributes.StatusSummary == nil || exec.Attributes.StatusSummary.Pending != 0 {
+		t.Errorf("returned %+v, want the pending 0 state", exec.Attributes)
+	}
+	if n := f.count(); n != 3 {
+		t.Errorf("GET sent %d times, want 3", n)
+	}
+	if req := f.request(t, 0); req.Method != http.MethodGet || req.EscapedPath != "/v1/mdmCommandExecutions/E1" {
+		t.Errorf("sent %s %s", req.Method, req.EscapedPath)
+	}
+}
+
+func TestPollMdmCommandExecution_StopsWhenExecutionErrorIsSet(t *testing.T) {
+	// Arrange (4.4): pending が残っていても error があれば終える。
+	f, svc := sequenceAPI(t, executionBody(summaryPending1, "execution failed"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Act
+	exec, err := svc.PollMdmCommandExecution(ctx, "E1", time.Millisecond)
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.Attributes.Error != "execution failed" {
+		t.Errorf("Error = %q", exec.Attributes.Error)
+	}
+	if n := f.count(); n != 1 {
+		t.Errorf("GET sent %d times, want 1", n)
+	}
+}
+
+func TestPollMdmCommandExecution_ReturnsLastStateWhenDeadlinePasses(t *testing.T) {
+	// Arrange (4.5): 常に pending 1。
+	_, svc := sequenceAPI(t, executionBody(summaryPending1, ""))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	// Act
+	exec, err := svc.PollMdmCommandExecution(ctx, "E1", 5*time.Millisecond)
+	// Assert
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if exec == nil || exec.Attributes.StatusSummary == nil || exec.Attributes.StatusSummary.Pending != 1 {
+		t.Errorf("returned %v, want the last pending 1 state", exec)
+	}
+}
+
+func TestPollMdmCommandExecution_ReturnsNilWhenCanceledBeforeFirstGet(t *testing.T) {
+	// Arrange (4.5): 1 回も取得できていない。
+	_, svc := sequenceAPI(t, executionBody(summaryPending1, ""))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Act
+	exec, err := svc.PollMdmCommandExecution(ctx, "E1", time.Millisecond)
+	// Assert
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if exec != nil {
+		t.Errorf("returned %+v, want nil", exec)
+	}
+}
+
+func TestPollMdmCommandExecution_ReturnsLastStateWhenGetFails(t *testing.T) {
+	// Arrange (4.6): 1 回目は pending 1、2 回目は 404。
+	f := &fakeAPI{respond: func(n int, _ *http.Request) (int, http.Header, string) {
+		if n == 0 {
+			return http.StatusOK, nil, executionBody(summaryPending1, "")
+		}
+		return http.StatusNotFound, nil, `{"errors":[{"status":"404","code":"NOT_FOUND"}]}`
+	}}
+	svc := New(testutil.NewClient(t, f))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Act
+	exec, err := svc.PollMdmCommandExecution(ctx, "E1", time.Millisecond)
+	// Assert
+	if !applebusiness.IsNotFound(err) {
+		t.Errorf("err = %v, want IsNotFound", err)
+	}
+	if exec == nil || exec.Attributes.StatusSummary == nil || exec.Attributes.StatusSummary.Pending != 1 {
+		t.Errorf("returned %v, want the first (pending 1) state", exec)
+	}
+	if n := f.count(); n != 2 {
+		t.Errorf("GET sent %d times, want 2", n)
+	}
+}
+
+func TestPollMdmCommandExecution_DefaultIntervalIs10Seconds(t *testing.T) {
+	// Assert (4.7)
+	if mdmCommandPollDefaultInterval != 10*time.Second {
+		t.Errorf("default interval = %v, want 10s", mdmCommandPollDefaultInterval)
+	}
+}
+
+func TestPollMdmCommandExecution_UsesDefaultIntervalWhenNotPositive(t *testing.T) {
+	for _, interval := range []time.Duration{0, -time.Second} {
+		t.Run(interval.String(), func(t *testing.T) {
+			// Arrange (4.7): 既定の間隔を短くし、0 以下の指定で既定が使われることを確かめる。
+			old := mdmCommandPollDefaultInterval
+			mdmCommandPollDefaultInterval = time.Millisecond
+			t.Cleanup(func() { mdmCommandPollDefaultInterval = old })
+			f, svc := sequenceAPI(t, executionBody(summaryPending1, ""), executionBody(summaryPending0, ""))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// Act
+			_, err := svc.PollMdmCommandExecution(ctx, "E1", interval)
+			// Assert
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := f.count(); n != 2 {
+				t.Errorf("GET sent %d times, want 2", n)
+			}
+		})
 	}
 }

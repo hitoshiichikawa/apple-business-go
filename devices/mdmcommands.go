@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
 )
@@ -278,4 +279,61 @@ func (s *Service) ExecuteMdmCommand(ctx context.Context, in ExecuteMdmCommandInp
 // (applebusiness.IsNotFound).
 func (s *Service) GetMdmCommandExecution(ctx context.Context, id string) (*MdmCommandExecution, error) {
 	return applebusiness.Get[MdmCommandExecutionAttributes](ctx, s.c, "/v1/mdmCommandExecutions/"+url.PathEscape(id))
+}
+
+// mdmCommandPollDefaultInterval is the interval PollMdmCommandExecution uses
+// when interval <= 0. It is longer than PollActivity's 3 seconds: devices
+// respond only after they check in, and a real tenant answered about 13
+// consecutive reads with 429 (Retry-After: 60). A var so tests can shorten it.
+var mdmCommandPollDefaultInterval = 10 * time.Second
+
+// mdmCommandExecutionDone reports whether waiting can stop: the execution has
+// an error (undocumented by Apple; treated as a failure of the whole
+// execution), or every targeted device has responded (statusSummary.pending is
+// "the number of devices that have not yet responded"). Without a
+// statusSummary the execution is not done.
+func mdmCommandExecutionDone(a MdmCommandExecutionAttributes) bool {
+	if a.Error != "" {
+		return true
+	}
+	return a.StatusSummary != nil && a.StatusSummary.Pending == 0
+}
+
+// PollMdmCommandExecution gets the execution immediately and then every
+// interval (10 seconds when interval <= 0) until every targeted device has
+// responded (StatusSummary.Pending == 0) or the execution reports an Error.
+// Check PerDeviceStatus for each device's result: a device that responded may
+// have reported an error.
+//
+// Give ctx a deadline. A device responds only after it checks in, so an
+// offline or powered-off device can keep Pending above zero indefinitely; if
+// DevicesAccepted was 0, waiting does not make progress either. When ctx ends,
+// the last execution state obtained (nil if none) is returned with ctx.Err().
+// When a get fails for another reason, the last state is returned with that
+// error.
+func (s *Service) PollMdmCommandExecution(ctx context.Context, id string, interval time.Duration) (*MdmCommandExecution, error) {
+	if interval <= 0 {
+		interval = mdmCommandPollDefaultInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var last *MdmCommandExecution
+	for {
+		exec, err := s.GetMdmCommandExecution(ctx, id)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return last, ctxErr
+			}
+			return last, err
+		}
+		last = exec
+		if mdmCommandExecutionDone(exec.Attributes) {
+			return exec, nil
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
