@@ -219,25 +219,35 @@ scope=<business.api | school.api>
 
 **待機の終了条件**: 実行リソースには、アクティビティの `status` に当たる「実行全体の状態」が無い。📄 `pending` は「まだ応答していない端末の数」なので、SDK の `PollMdmCommandExecution` は `statusSummary.pending == 0` で終える。`statusSummary` が無い応答では待ち続ける。❓ 実行全体の `error`（DocC に説明なし）が空でなければ、そこで終える。端末はチェックインするまで応答しないため、呼び出し側は ctx に期限を付ける。
 
+✅ 実機（demo, 2026-12-15, `livetest` の 1〜3 段目。監視下の iPhone 1 台）:
+
+- 存在しない実行 ID の取得は 404（`IsNotFound`）。
+- 組織に無いシリアル宛ての `PLAY_LOST_MODE_SOUND` は、エラーではなく成功の応答（2xx）で、`devicesAccepted` = 0・`devicesRejected` = 1、**実行 ID は空**だった。実行が作られないので、状態は取得できない。
+- 紛失モードの `ENABLE_LOST_MODE` → `PLAY_LOST_MODE_SOUND` → `DISABLE_LOST_MODE` は、3 つとも `devicesAccepted` = 1 で受け付けられ、端末は送信から約 2 秒で応答した（`statusSummary` は `total=1 pending=0 acknowledged=1 error=0`）。解除の直後、端末の詳細の `lostModeStatus` は `DISABLED` に戻っていた。紛失モード中の `PLAY_LOST_MODE_SOUND` は 12078 にならない。
+- 実行 ID は小文字の UUID（例: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`）。
+- 実行（POST）の応答: `commandType` / `channel`（`DEVICE`）/ `devicesAccepted` / `devicesRejected` だけで、`createdDateTime` と `statusSummary` は無い。
+- 取得（GET）の応答: `channel` は **小文字の `device`**、`devicesAccepted` / `devicesRejected` は 0。`createdDateTime` は小数秒の桁数が一定でない（例: `…T09:43:01.63Z`）。
+- `perDeviceStatus[].status` は **`ACKNOWLEDGED`（すべて大文字）**。DocC の例の `Acknowledged` と大文字小文字が異なる。SDK の定数 `MdmCommandDeviceStatusAcknowledged` は実際の値に合わせた（#72）。`ERROR` は未観測（❓ DocC の例は `Error`）。比較は大文字小文字を区別しない方法（`strings.EqualFold`）を勧める。
+
 **再送**: SDK は実行の POST を 429 でだけ再送する（コアの方針）。5xx・ネットワークエラーでは、受け付けられた可能性があるので再送しない。実行の一覧 API は無いので、応答を受け取れなかった実行は ID で追えない。送り直す前に、`/v1/mdmDevices/{id}/details` で端末の状態を確かめる。
 
 ❓ DocC で確定しなかった点（SDK の扱いは [設計](./specs/68-api-2-9-mdm-commands/design.md) の「DocC で確定しなかった点の扱い」）:
 
-1. `channel` の値の一覧（DocC の例は `DEVICE` だけ。SDK は未指定なら `DEVICE` を送る）
+1. `channel` の値の一覧（DocC の例は `DEVICE` だけ。SDK は未指定なら `DEVICE` を送る。✅ demo 2026-12-15: POST の応答は `DEVICE`、GET の応答は `device`）
 2. 実行全体の `error` の意味
-3. 拒否された端末・オフラインの端末が `total` / `pending` に数えられるか（数えられると `pending` は 0 にならない）
-4. `perDeviceStatus[].status` の値の一覧（例は `Acknowledged` / `Error` だけ。他の列挙と違い先頭だけ大文字）
+3. 拒否された端末・オフラインの端末が `total` / `pending` に数えられるか（数えられると `pending` は 0 にならない。✅ demo 2026-12-15: 全対象が拒否されると実行そのものが作られない。受け付けと拒否が混ざったときとオフラインの端末は ❓）
+4. `perDeviceStatus[].status` の値の一覧（DocC の例は `Acknowledged` / `Error` だけ。✅ demo 2026-12-15: 実際は `ACKNOWLEDGED`。`ERROR` などほかの値は ❓）
 5. `keyType` の値、`SET_FIRMWARE_PASSWORD` での `password` と `newPassword` の使い分け
 6. `DEVICE_LOCK`（Mac）の解除用 PIN の扱い（`commandParam` に PIN が無い）
-7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、409 / 422 か）
+7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、409 / 422 か。✅ demo 2026-12-15: 組織に無いシリアル 1 件では、成功の応答で `devicesAccepted` = 0・`devicesRejected` = 1、実行 ID は空。ほかの理由で拒否されたときは ❓）
 8. エラー 12078 が現れる場所（実行の応答か、端末ごとの `errorChain` か）
 9. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか
 10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか
-11. 端末で変えた端末名が `deviceName` に反映されるか（✅ demo 2026-12-12: 変更後のチェックインから約 18 分の時点では、詳細にも一覧にも出ていなかった。もっと遅れて反映される可能性は ❓）
+11. 端末で変えた端末名が `deviceName` に反映されるか（✅ demo: 2026-12-12 は変更後のチェックインから約 18 分の時点で、詳細にも一覧にも出ていなかった。2026-12-15 には詳細の `deviceName` に出ていた。一覧の `deviceName` は機種名のまま。反映までの時間は ❓）
 12. 組織のアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
 13. 紛失モードでない端末へ `DISABLE_LOST_MODE` を送ったときの応答と挙動
 
-SDK は `devices.ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution`（#68）。実機での確認は未実施（`livetest` の手順は [livetest/README.md](../livetest/README.md) の「デバイス管理コマンド」）。
+SDK は `devices.ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution`（#68）。実機での確認は、紛失モードの 3 コマンドまで（✅ demo 2026-12-15）。`CLEAR_PASSCODE` / `ERASE_DEVICE` と Mac 向けの 4 種は未実施（`livetest` の手順は [livetest/README.md](../livetest/README.md) の「デバイス管理コマンド」）。
 
 ---
 
