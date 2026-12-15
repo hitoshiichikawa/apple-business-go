@@ -520,3 +520,114 @@ func TestExecuteMdmCommand_RetriesOn429(t *testing.T) {
 		t.Errorf("server received %d POST(s), want 2", n)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 実行状態の取得（Req 3）
+
+func TestGetMdmCommandExecution_EscapesID(t *testing.T) {
+	// Arrange (3.1)
+	f, svc := newFakeAPI(t, http.StatusOK, doccGetResponse)
+	// Act
+	if _, err := svc.GetMdmCommandExecution(context.Background(), "a/b c"); err != nil {
+		t.Fatal(err)
+	}
+	// Assert
+	req := f.request(t, 0)
+	if req.Method != http.MethodGet || req.EscapedPath != "/v1/mdmCommandExecutions/a%2Fb%20c" {
+		t.Errorf("sent %s %s, want GET /v1/mdmCommandExecutions/a%%2Fb%%20c", req.Method, req.EscapedPath)
+	}
+}
+
+func TestGetMdmCommandExecution_DecodesDocCResponse(t *testing.T) {
+	// Arrange (3.2 / 3.3 / 3.4)
+	_, svc := newFakeAPI(t, http.StatusOK, doccGetResponse)
+	// Act
+	exec, err := svc.GetMdmCommandExecution(context.Background(), "A3C7E49F18DB4B2FA6D8E91C53720BDE")
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := MdmCommandExecutionAttributes{
+		CommandType:     MdmCommandDeviceLock,
+		Channel:         MdmCommandChannelDevice,
+		CreatedDateTime: "2026-09-15T14:30:00Z",
+		StatusSummary:   &MdmCommandStatusSummary{Total: 2, Pending: 0, Acknowledged: 1, Error: 1},
+		PerDeviceStatus: []MdmPerDeviceStatus{
+			{SerialNumber: "DNQG1234ABCD", Status: MdmCommandDeviceStatusAcknowledged, RespondedAtDateTime: "2026-09-15T14:31:12Z"},
+			{SerialNumber: "FVFX5678EFGH", Status: MdmCommandDeviceStatusError, RespondedAtDateTime: "2026-09-15T14:31:45Z",
+				ErrorChain: []MdmErrorChainItem{{LocalizedDescription: "The device is not supervised.", ErrorCode: 12064, ErrorDomain: "MCMDMErrorDomain"}}},
+		},
+	}
+	if exec.ID != "A3C7E49F18DB4B2FA6D8E91C53720BDE" || !reflect.DeepEqual(exec.Attributes, want) {
+		t.Errorf("got  %+v\nwant %+v", exec.Attributes, want)
+	}
+}
+
+func TestGetMdmCommandExecution_DecodesErrorAndCounts(t *testing.T) {
+	// Arrange (3.4): DocC の取得の例に無い属性も返ったとき。
+	_, svc := newFakeAPI(t, http.StatusOK, `{"data":{"type":"mdmCommandExecutions","id":"X","attributes":{
+		"devicesAccepted":1,"devicesRejected":2,"error":"something failed"}}}`)
+	// Act
+	exec, err := svc.GetMdmCommandExecution(context.Background(), "X")
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := exec.Attributes; a.DevicesAccepted != 1 || a.DevicesRejected != 2 || a.Error != "something failed" {
+		t.Errorf("attributes = %+v", a)
+	}
+}
+
+func TestGetMdmCommandExecution_StatusSummaryNilWhenAbsent(t *testing.T) {
+	cases := map[string]struct {
+		body    string
+		wantNil bool
+	}{
+		"statusSummary が無いとき nil (3.5)": {`{"data":{"type":"mdmCommandExecutions","id":"X","attributes":{"commandType":"DEVICE_LOCK"}}}`, true},
+		"全項目 0 のとき nil でない (3.5)":       {`{"data":{"type":"mdmCommandExecutions","id":"X","attributes":{"statusSummary":{"total":0,"pending":0,"acknowledged":0,"error":0}}}}`, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			_, svc := newFakeAPI(t, http.StatusOK, c.body)
+			// Act
+			exec, err := svc.GetMdmCommandExecution(context.Background(), "X")
+			// Assert
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := exec.Attributes.StatusSummary == nil; got != c.wantNil {
+				t.Errorf("StatusSummary == nil is %v, want %v", got, c.wantNil)
+			}
+		})
+	}
+}
+
+func TestGetMdmCommandExecution_NotFound(t *testing.T) {
+	// Arrange (3.6)
+	_, svc := newFakeAPI(t, http.StatusNotFound, `{"errors":[{"status":"404","code":"NOT_FOUND"}]}`)
+	// Act
+	_, err := svc.GetMdmCommandExecution(context.Background(), "missing")
+	// Assert
+	if !applebusiness.IsNotFound(err) {
+		t.Errorf("err = %v, want IsNotFound", err)
+	}
+}
+
+func TestGetMdmCommandExecution_IgnoresUnknownKeys(t *testing.T) {
+	// Arrange (3.7)
+	_, svc := newFakeAPI(t, http.StatusOK, `{"data":{"type":"mdmCommandExecutions","id":"X","attributes":{
+		"commandType":"DEVICE_LOCK","futureAttribute":{"a":1},
+		"statusSummary":{"total":1,"pending":1,"acknowledged":0,"error":0,"futureCount":3},
+		"perDeviceStatus":[{"serialNumber":"SN1","status":"Pending","futureKey":true}]}},"meta":{"x":1}}`)
+	// Act
+	exec, err := svc.GetMdmCommandExecution(context.Background(), "X")
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := exec.Attributes; a.CommandType != MdmCommandDeviceLock || a.StatusSummary == nil || a.StatusSummary.Pending != 1 ||
+		len(a.PerDeviceStatus) != 1 || a.PerDeviceStatus[0].Status != "Pending" {
+		t.Errorf("attributes = %+v", a)
+	}
+}

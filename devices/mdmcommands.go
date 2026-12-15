@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
 )
@@ -269,4 +270,12 @@ func (s *Service) ExecuteMdmCommand(ctx context.Context, in ExecuteMdmCommandInp
 	}
 	attrs.CommandParam = in.Params
 	return applebusiness.Create[MdmCommandExecutionAttributes](ctx, s.c, "/v1/mdmCommandExecutions", body)
+}
+
+// GetMdmCommandExecution returns the current state of a command execution
+// (GET /v1/mdmCommandExecutions/{id}, API 2.9+): the summary of the devices'
+// responses and the status of each device. A missing execution is a 404
+// (applebusiness.IsNotFound).
+func (s *Service) GetMdmCommandExecution(ctx context.Context, id string) (*MdmCommandExecution, error) {
+	return applebusiness.Get[MdmCommandExecutionAttributes](ctx, s.c, "/v1/mdmCommandExecutions/"+url.PathEscape(id))
 }
