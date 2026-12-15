@@ -72,6 +72,21 @@ Mac 向けの記述は変わっていない。
 | `RotateFileVaultKey` | `KeyType`（必須）: `personal` / `institutional`。`FileVaultUnlock`（必須）: 利用者のパスワードか、CoreStorage では個人用の復旧キー。`institutional` には証明書が要る | `rotatefilevaultkeycommand/command-data.dictionary`、`.../filevaultunlock-data.dictionary` |
 | 確かめるコマンド | `VerifyRecoveryLock` / `VerifyFirmwarePassword` はあるが、Apple Business API の 9 種に無い | `verifyrecoverylockcommand` / `verifyfirmwarepasswordcommand` |
 
+### Apple の device-management リポジトリ（📄、参考、2026-12-16 取得）
+
+デバイス管理プロトコルのコマンドの定義（[apple/device-management](https://github.com/apple/device-management) の `release`
+ブランチ、`mdm/commands/` の YAML）。DocC の JSON には監視下や登録の種類の条件が無いため、こちらで確かめた。
+これもプロトコルの仕様で、Apple Business API が同じ条件で送るかは文書に無い（❓ 点 11）。
+
+| コマンド | macOS | 監視下 | 自動登録 | ユーザ登録（BYOD） | 端末に要るアクセス権 | YAML |
+|---|---|---|---|---|---|---|
+| `DeviceLock` | 10.7 以降 | 要らない | 要らない | 不可 | デバイスのロックとパスコードの削除 | `device.lock.yaml` |
+| `SetRecoveryLock` | 11.5 以降（Apple シリコンだけ） | 要らない | 要らない | 不可 | 同上 | `passcode.recovery.set.yaml` |
+| `SetFirmwarePassword` | 10.13 以降（Apple シリコンでは使えない） | 要らない | 要らない | 不可 | 同上 | `passcode.firmware.set.yaml` |
+| `RotateFileVaultKey` | 10.9 以降 | 要らない | 要らない | 不可 | 同上 | `rotate.file.vault.key.yaml` |
+
+4 種とも、端末のデバイスチャネルで送る（ユーザチャネルではない）。
+
 ### Apple Business のユーザーガイド（画面の操作。2026-04-14 公開の版）
 
 API の仕様ではないが、組み込みのデバイス管理サービスの挙動の手がかりになる。
@@ -103,7 +118,7 @@ sequenceDiagram
     Test->>Send: ExecuteMdmCommandInput（1 種・1 台）
     Send->>Send: 種別と送信先が環境変数と一致するか
     Send->>Svc: 一覧（シリアルで絞り込み）・詳細・アクティベーションロック
-    Send->>Send: checkMacTarget（UDID・Mac・アーキテクチャ・監視下・ロック・紛失モード・FileVault）
+    Send->>Send: checkMacTarget（UDID・Mac・アーキテクチャ・ロック・紛失モード・FileVault）
     Send->>Svc: ExecuteMdmCommand
     Svc->>API: POST /v1/mdmCommandExecutions
     API--)Mac: MDM コマンド
@@ -163,7 +178,8 @@ CHANGELOG.md  # 変更: Unreleased（NewPassword の型、livetest の 5 段目�
 | 1.12 | `sendLiveCommand` の既存の分岐を変えない | Reviewer（差分） |
 | 2.1 | `normalizeUDID` | `TestMatchUDID` |
 | 2.2, 2.4 | `matchUDID` | `TestMatchUDID` |
-| 2.3, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10 | `checkMacTarget` | livetest / Reviewer |
+| 2.3, 2.5, 2.6, 2.8, 2.9, 2.10 | `checkMacTarget` | livetest / Reviewer |
+| 2.7 | `checkMacTarget` に監視下の確認を入れない（確認 6 は欠番）。`logMacState` が `isSupervised` を記録する | Reviewer |
 | 2.11 | `matchUDID` の文言、`udidShape`、`logMacState` | `TestMatchUDID`（文言に値が無い）/ Reviewer |
 | 2.12, 2.13, 2.14 | `TestMdmCommand_MacFollowUp` | livetest（送信なし） |
 | 3.1, 3.2 | `macCommandInput` | `TestMacCommandInput` |
@@ -349,14 +365,39 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 | 3 | `matchUDID(cfg.udid, 詳細の UDID)` が true | 詳細の `udid` | 📄 API 2.9（Mac での値は ❓ 点 1） | 2.2, 2.4 |
 | 4 | 一覧の `ProductFamily` が `MdmDeviceProductFamilyMac` | 一覧 | 📄 `PRODUCT_FAMILY_MAC`（✅ #66 は iPhone で同じ表記を確認） | 2.5 |
 | 5 | 詳細の `IsAppleSilicon` が、`cfg.arch == "apple-silicon"` と一致する | 詳細 | 📄 API 2.9（null は false と読む。❓ 点 2） | 2.6 |
-| 6 | `IsSupervised` が true | 詳細 | 📄 API 2.9 | 2.7 |
+| 6 | （欠番。監視下かどうかでは止めない。`logMacState` で記録する） | 詳細 | 📄 プロトコルは監視下を求めない | 2.7 |
 | 7 | `DeviceLockStatus` が `LockStatusLocked` でない | 詳細 | ユーザーガイド: ロック中の Mac にはほかのコマンドを送れない | 2.8 |
 | 8 | `LostModeStatus` が `LostModeEnabled` でない | 詳細 | 📄 紛失モード中はほかのコマンドが 12078 で拒否される | 2.9 |
 | 9 | `ROTATE_FILE_VAULT_KEY` なら `IsFileVaultEnabled` が true | 詳細 | 📄 API 2.9 | 4.3 |
 
 - アクティベーションロックの状態は記録だけにする（取得のエラーも記録のみ）。3 種とも、端末の消去や初期化をしない。
-- 確認 6 で監視下に限るのは、組織が持つ Mac だけを対象にするため。DocC は 3 種に監視下を求めていない。
+- 監視下は送信の条件にしない（2026-12-16 に変更。下の「監視下の扱い」）。
 - 確認 7・8 は、null（空文字列）を「ロックしていない」「紛失モードでない」と読む。値が `LOCKED` / `ENABLED` のときだけ止める。
+
+#### 監視下の扱い（Req 2.7、2026-12-16 に変更）
+
+最初の案では、組織が持つ Mac だけを対象にするため、監視下でない Mac には送らなかった。用意する Mac は手動の登録で、
+監視下でない見込み（❓。手順 0 の `isSupervised` で確かめる）。最初の案のままでは、この Mac に 1 つも送れない。
+
+- デバイス管理プロトコルは 4 種に監視下も自動登録も求めない（📄 上の device-management の表）。監視下を求めていたのは、
+  この設計の安全策だけだった。
+- 送る相手を 1 台に限ることは、シリアルと、人が Mac の画面から書き写した UDID の一致で確かめる（確認 1〜3）。
+  監視下の確認は、この照合に何も足さない。
+- プロトコルは、ユーザ登録（BYOD）では 4 種とも不可とする。API の詳細には登録の種類の項目が無い
+  （`MdmDeviceDetailAttributes` に無い）。そこで、組織の端末として登録したこと（BYOD でないこと）は、人が手順 0 の前に
+  Apple Business の端末のページで確かめる（画面の表記は ❓）。
+- API が監視下でない Mac への送信を拒むかは、文書に無い（❓ 点 11）。拒まれたら（4xx、受付 0 件・拒否 1 件、端末ごとの
+  `ERROR`）、記録して止める。そのあと、自動登録し直すかをユーザーが決める。
+
+退けた案: 監視下を条件に残し、Mac を自動登録し直す（Apple Business に Mac を加え、消去して設定アシスタントから登録する）。
+データは無いので消去はできる。ただし手間がかかり、Apple Business に Mac を加える手順もまだ確かめていない（❓）。
+上のように拒まれて、監視下が要ると分かったときの手段に回す。
+
+監視下でない Mac では、次のリスクが残る。
+
+- Mac の管理者が、登録のプロファイルを外せるかもしれない（❓ 組み込みのデバイス管理サービスのプロファイルを外せるか）。
+  `set` の後に外れると、`clear` を送れない。`clear` を端末で確かめるまで、プロファイルを外さない。
+- 外れても、パスワードは保管してあるので、recoveryOS には入れる。
 
 ### 端末の情報の記録 `logMacState`（Req 1.10 / 2.11 / 2.12 / 2.13）
 
@@ -417,16 +458,16 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 
 ## 用意する Mac（ユーザーの回答）
 
-> 回答待ち。回答を受け取ったら、この節を書き換える。シリアル・UDID などの実値は書かない。
+2026-12-16 のユーザーの回答（親セッション経由）。シリアル・UDID などの実値は書かない。
 
 | 項目 | 回答 | 設計への影響 |
 |---|---|---|
-| Apple シリコンか Intel か | — | 試せる種別（Apple シリコンなら `SET_RECOVERY_LOCK`、Intel なら `SET_FIRMWARE_PASSWORD`） |
-| macOS の版 | — | `SetRecoveryLock` は macOS 11.5 以降（📄 デバイス管理プロトコル） |
-| 消えて困るデータ | — | パスワードを失ったときの影響 |
-| FileVault の状態 | — | `ROTATE_FILE_VAULT_KEY` を試せるか（確認 9）、復旧キーを確かめられるか |
-| 登録の方法 | — | 確認 6（監視下）を通るか |
-| 今のリカバリロック・ファームウェアパスワード | — | `set` の前提 |
+| Apple シリコンか Intel か | Apple シリコン | `SET_RECOVERY_LOCK` を試す。`SET_FIRMWARE_PASSWORD` は Intel 専用なので、この Mac では送らない（Req 1.7・2.6 で止まる）。実装には残し、実機の確認は Intel の Mac を用意できたときにする（それまで 📄 のまま） |
+| macOS の版 | macOS 26（細かい版は聞いていない） | `SetRecoveryLock`（11.5 以降）と `RotateFileVaultKey`（10.9 以降）の条件を満たす（📄 プロトコル）。細かい版は手順 0 の `osVersion` / `buildVersion` で記録する |
+| 消えて困るデータ | 無い | パスワードや復旧キーを失っても、データは失わない。Mac を使えなくなる恐れは残る（点 10） |
+| FileVault の状態 | オフ | このままでは `ROTATE_FILE_VAULT_KEY` は確認 9 で止まる（送らない）。試すなら、手順 3 の前に「FileVault を有効にする」を行う。試さないなら、点 5・6 は ❓ のまま |
+| 登録の方法 | 手動（自動デバイス登録ではない） | 監視下でない見込み（❓）。監視下を送信の条件から外した（Req 2.7、上の「監視下の扱い」）。BYOD でないことを人が確かめる。API が監視下でない Mac への送信を受け付けるかは ❓（点 11） |
+| 今のリカバリロック・ファームウェアパスワード | どちらも設定されていない | 手順 1 は `set`（`currentPassword` なし）から始められる。送る前に、端末でもパスワードを求められないことを確かめる |
 
 ## 実行の手順（Task 6）
 
@@ -435,13 +476,12 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 
 ### 準備（人）
 
-- Mac に消えて困るデータを入れない。demo テナントの組み込みのデバイス管理サービスに、自動登録（監視下）で登録する。
+- Mac に消えて困るデータを入れない。demo テナントの組み込みのデバイス管理サービスに、組織の端末として登録する
+  （手動でも自動でもよい。BYOD のユーザ登録では 4 種とも送れない）。登録の種類を Apple Business の端末のページで確かめる。
 - 識別子の書き写し: Option キーを押しながらアップルメニューの「システム情報」を開き、「ハードウェア」の
   「ハードウェア UUID」を書き写す。Apple シリコンなら「プロビジョニング UDID」も書き写す。**API の出力から写さない。**
 - アーキテクチャ: 「この Mac について」に「チップ」があれば `apple-silicon`、「プロセッサ」が Intel なら `intel`。
-- FileVault を試すなら: 組織の暗号化用の証明書を Apple Business にアップロードし、FileVault の構成をこの Mac に割り当てる。
-  端末のページの FileVault の欄から鍵を取り出せることを確かめる（暗号化済みの Mac では、ローテーションするまで出ない、と
-  ユーザーガイドにある）。今の個人用の復旧キーを控える。
+- FileVault を試すなら: 下の「FileVault を有効にする」を、手順 3 の前に行う。
 - パスワード系を試すなら: リカバリロック（Apple シリコン）かファームウェアパスワード（Intel）が設定されていないことを、
   端末で確かめる（下の「端末での確かめ方」で、パスワードを求められないこと）。
 
@@ -453,19 +493,35 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 3. 解除を端末で確かめたら、ファイルを消す。解除できなかったときは、パスワード管理ツールの記録を残し、Mac に
    パスワードが残っていることを分かるようにしておく。
 
+### FileVault を有効にする（手順 3 の前。試すと決めたときだけ）
+
+用意する Mac は FileVault がオフで、そのままでは手順 3 は確認 9 で止まる。1・2 は demo テナントの設定の変更なので、
+ユーザーが決める。
+
+1. 組織の暗号化用の証明書を Apple Business にアップロードする。秘密鍵はリポジトリの外に置く。
+2. FileVault の構成を作り、この Mac に割り当てる。
+3. 構成に従って、Mac で FileVault を有効にする。個人用の復旧キーが画面に出たら、パスワード管理ツールに控える
+   （出るかどうかは構成による。❓）。
+4. 端末のページの FileVault の欄から鍵を取り出して復号し、`sudo fdesetup validaterecovery` で有効かを見る。
+   構成を割り当ててから有効にすれば、有効にしたときの鍵が預けられる想定（❓ ユーザーガイドの「暗号化済みの Mac では、
+   ローテーションするまで出ない」からの推測）。
+5. 手順 0 をもう一度実行し、`isFileVaultEnabled` が true になったことを見る。
+
 ### 順序
 
 | # | 実行 | 環境変数（共通の `AXM_LIVETEST_MAC_SERIAL` / `_UDID` / `_ARCH` に加えて） | 人が端末で確かめること |
 |---|---|---|---|
-| 0 | 識別子と準備の確認（送信なし）。`-run 'TestMdmCommand_MacFollowUp$'` | （`AXM_LIVETEST_MAC_PASSWORD_FILE` も付けて、ファイルを確かめる） | ログの UDID の一致・監視下・FileVault・ロックの状態 |
-| 1 | パスワードの設定 | `AXM_LIVETEST_MDM_COMMANDS=1` `AXM_LIVETEST_MAC_COMMAND=<SET_RECOVERY_LOCK か SET_FIRMWARE_PASSWORD>` `AXM_LIVETEST_MAC_PASSWORD_ACTION=set` `AXM_LIVETEST_MAC_PASSWORD_FILE=<パス>` | パスワードを求められ、そのパスワードで進める |
+| 0 | 識別子と準備の確認（送信なし）。`-run 'TestMdmCommand_MacFollowUp$'` | （`AXM_LIVETEST_MAC_PASSWORD_FILE` も付けて、ファイルを確かめる） | ログの UDID の一致・監視下（記録のみ）・FileVault・ロックの状態 |
+| 1 | パスワードの設定 | `AXM_LIVETEST_MDM_COMMANDS=1` `AXM_LIVETEST_MAC_COMMAND=<SET_RECOVERY_LOCK か SET_FIRMWARE_PASSWORD>`（用意する Mac では `SET_RECOVERY_LOCK`） `AXM_LIVETEST_MAC_PASSWORD_ACTION=set` `AXM_LIVETEST_MAC_PASSWORD_FILE=<パス>` | パスワードを求められ、そのパスワードで進める |
 | 2 | パスワードの解除 | 1 の `set` を `clear` に | パスワードを求められない |
+| — | FileVault を有効にする（人。送信なし。上の節） | — | 手順 0 で `isFileVaultEnabled` が true |
 | 3 | 復旧キーのローテーション | `AXM_LIVETEST_MDM_COMMANDS=1` `AXM_LIVETEST_MAC_COMMAND=ROTATE_FILE_VAULT_KEY` `AXM_LIVETEST_MAC_KEY_TYPE=personal` | 前の復旧キーが無効になり、Apple Business に新しい鍵が出る |
 
 - 0 で UDID が一致しなければ、Apple シリコンならプロビジョニング UDID で試す。どちらも一致しなければ、送らずに止め、
   ログの `udidShape` を Issue に書く（値は書かない）。照合の方法を見直す。
 - 1 が受け付けられなかった（4xx、または受付 0 件・拒否 1 件）ら、2 は送らない。1 の端末ごとの状態が `ERROR` でも、
-  端末で確かめる（パスワードを求められなければ、2 は送らない）。
+  端末で確かめる（パスワードを求められなければ、2 は送らない）。拒まれた理由が監視下でないことや登録の種類だと
+  みられるときは、自動登録し直すかをユーザーが決める（点 11）。
 - 2 が受け付けられないか、端末で解除を確かめられないとき: Intel なら、recoveryOS の「ファームウェアパスワードユーティリティ」で、
   パスワードを入れて外せるかを人が試す（❓ MDM で設定したパスワードでも外せるか）。Apple シリコンのリカバリロックを
   手元で外す手段は文書で確かめていない（❓）。どちらも、パスワードを保管したまま残し、Issue に記録する。
@@ -487,7 +543,7 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 | # | 点 | 分かっていること | 仮案（本設計） | 確かめる手段 |
 |---|---|---|---|---|
 | 1 | Mac の `udid` と一致する識別子、形式 | 📄 説明は "The unique device identifier (UDID) of the device." のみ。demo に Mac は無い | ハードウェア UUID を先に試し、一致しなければプロビジョニング UDID。24 桁か 32 桁の 16 進数字だけを受け付ける | 手順 0（送信なし）の一致と `udidShape` |
-| 2 | Mac の詳細の boolean の null | SDK は null を false と読む（区別できない） | アーキテクチャは人の宣言と一致させる。監視下・FileVault は false なら止める（安全側） | 手順 0 の記録（null と false は区別できないまま） |
+| 2 | Mac の詳細の boolean の null | SDK は null を false と読む（区別できない） | アーキテクチャは人の宣言と一致させる。FileVault は false なら止める（安全側）。監視下は記録だけ | 手順 0 の記録（null と false は区別できないまま） |
 | 3 | 空の `newPassword` で解除できるか | 📄 デバイス管理プロトコルでは空で解除。API の DocC は "The new password to set." のみ | SDK を `*string` にし、`clear` で `currentPassword` と空の `newPassword` を送る | 手順 2 の応答と端末の確認 |
 | 4 | `SET_FIRMWARE_PASSWORD` の `password` | 📄 "A password value." のみ | 送らない | 確かめない（Out of Scope） |
 | 5 | `keyType` の値 | API の DocC に値の一覧なし。📄 デバイス管理プロトコルでは `personal` / `institutional` | `personal` を先に送り、受け付けられなければ `PERSONAL` | 手順 3 の応答（4xx のコードと端末ごとの状態） |
@@ -496,6 +552,7 @@ func macCommandInput(cfg macConfig, password string) devices.ExecuteMdmCommandIn
 | 8 | Mac の端末ごとの `status`、応答までの時間、再起動の要否 | ✅ #72 / #74: iPhone では `ACKNOWLEDGED` / `PENDING`、オンラインなら数秒 | 記録のみ（観察は最大 5 分） | 手順 1〜3 の記録と端末の確認 |
 | 9 | API のエラーの詳細にパスワードが入るか | #68 の Security Considerations で ❓ | パスワード系の送信のエラーは、ステータスとコードだけを記録する（既存の `logResult`） | 確かめない |
 | 10 | リカバリロックを API で解除できないときに、手元で外す手段 | 文書で確かめていない | パスワードを保管したまま残す | Apple の文書。故意には試さない |
+| 11 | 監視下でない（手動で登録した）Mac に送れるか。手動の登録で、端末に要るアクセス権があるか | 📄 プロトコルは 4 種に監視下も自動登録も求めず、ユーザ登録（BYOD）は不可。アクセス権は「デバイスのロックとパスコードの削除」。API の DocC は、`DEVICE_LOCK` の BYOD 以外に、登録の種類の条件を書いていない | 監視下で止めずに送る。BYOD でないことは人が確かめる。拒まれたら記録して止め、自動登録し直すかをユーザーが決める | 手順 1 の応答と端末ごとの `status` / `errorChain`、手順 0 の `isSupervised` |
 
 livetest の結果が仮案と食い違った場合は、実装 PR では spec を書き換えず、PR 本文の「確認事項」に挙げる（CLAUDE.md の実装 PR の規約）。
 
@@ -513,7 +570,7 @@ livetest の結果が仮案と食い違った場合は、実装 PR では spec �
 |---|---|---|
 | 環境変数が不正 | 送らずに `t.Fatalf`。文言に UDID とパスワードの値を入れない | 1.3–1.7, 3.3, 3.10, 4.2, 4.4 |
 | パスワードファイルが読めない・権限が広い・値が不正 | 送らずに `t.Fatalf`。文言は理由と権限だけ | 3.4–3.6 |
-| 一覧・詳細の取得のエラー（403 を含む）、確認 1〜9 の不一致 | 送らずに `t.Fatalf` | 2.2–2.10, 4.3 |
+| 一覧・詳細の取得のエラー（403 を含む）、確認 1〜5・7〜9 の不一致 | 送らずに `t.Fatalf` | 2.2–2.10, 4.3 |
 | 送信が 4xx、または受付 0 件・拒否 1 件 | 記録して終える（成否を判定しない） | 1.9 |
 | 送信が 5xx・ネットワークエラー・解析の失敗 | 再送せずに `t.Errorf`。実行 ID があれば観察を続ける | 1.8 |
 | 観察の期限切れ・取得のエラー | 記録のみ | 1.9 |
@@ -548,7 +605,7 @@ livetest の結果が仮案と食い違った場合は、実装 PR では spec �
   - `TestMacCommandInput`: `set` / `clear` / ローテーションの `Params`、どれも `Password` が空
 - **livetest（実機）**: `TestMdmCommand_MacFollowUp`（送信なし）を、送信の前に必ず実行する。`TestMdmCommand_Mac` は Task 6 で、
   許可を取ってから 1 回ずつ
-- **Reviewer の確認**: `sendLiveCommand` の差分（既存の分岐が変わらず、`DEVICE_LOCK` が `default` に残る）、`checkMacTarget` の確認 1〜9、
+- **Reviewer の確認**: `sendLiveCommand` の差分（既存の分岐が変わらず、`DEVICE_LOCK` が `default` に残る）、`checkMacTarget` の確認 1〜5・7〜9（監視下で止めないこと）、
   ログにパスワード・UDID の値が出ないこと
 - **全体**: `go build ./...` / `go vet ./...` / `go test -race ./...` / `golangci-lint run`（v1.64.8）/ `go vet -tags livetest ./livetest` / `gofmt -l`
 

@@ -19,7 +19,7 @@ Issue: [#77](https://github.com/hitoshiichikawa/apple-business-go/issues/77) / D
   - _Boundary: Mac Livetest_
 - [ ] 3. 5 段目の送信と記録を追加する
   - `macCommandInput` と `TestMacCommandInput`（`set` / `clear` / ローテーションの `Params`。どれも `Password` が空）
-  - `checkMacTarget`（design の確認 2〜9）、`logMacState`（項目を指定して出す。UDID・MAC アドレス・IMEI の値を出さない）
+  - `checkMacTarget`（design の確認 2〜5・7〜9。監視下では止めない）、`logMacState`（項目を指定して出す。UDID・MAC アドレス・IMEI の値を出さない）
   - `livetest/mdmcommands_live_test.go` の `sendLiveCommand` に Mac の 3 種の分岐を足す（`parseMacConfig`、種別と送信先の一致、`Params.Password` が空、`checkMacTarget`）。既存の分岐と `DEVICE_LOCK` の拒否は変えない
   - `TestMdmCommand_Mac`（1 回の実行で 1 種類・1 操作。応答・推移・前後の端末の情報は記録のみ。不明なら再送せずに失敗。後始末は置かない。最後に人が端末で確かめることをログに出す）
   - `TestMdmCommand_MacFollowUp`（読み取りのみ。UDID の一致、アーキテクチャの一致、パスワードファイルの可否を、設定されていれば記録する）
@@ -28,7 +28,7 @@ Issue: [#77](https://github.com/hitoshiichikawa/apple-business-go/issues/77) / D
   - _Depends: 1, 2_
 - [ ] 4. `livetest/README.md` に 5 段目の節を書く
   - 表に 2 テストを足す。「テストから送れる種別」の文を 5 段目に合わせる
-  - 5 段目: 環境変数の表、Mac の準備（自動登録・消えて困るデータを入れない・FileVault の鍵を預ける設定）、識別子を Mac の「システム情報」から書き写す手順（API の出力から写さない理由）、アーキテクチャの見分け方、パスワードの保管（パスワード管理ツールと権限 600 のファイル、`echo` で書かない）、手順 0〜3 と各手順の後に端末で確かめること、解除できなかったときの扱い、結果が不明なときの確かめ方、`-run` の末尾の `$`
+  - 5 段目: 環境変数の表、Mac の準備（BYOD でない登録とその確かめ方・消えて困るデータを入れない・FileVault を有効にする手順と鍵を預ける設定）、識別子を Mac の「システム情報」から書き写す手順（API の出力から写さない理由）、アーキテクチャの見分け方、パスワードの保管（パスワード管理ツールと権限 600 のファイル、`echo` で書かない）、手順 0〜3 と各手順の後に端末で確かめること、解除できなかったときの扱い、結果が不明なときの確かめ方、`-run` の末尾の `$`
   - `DEVICE_LOCK` を送らない理由と、送れるようにする前に確かめること（design の「`DEVICE_LOCK` の扱い」）
   - 実機のシリアル・UDID・パスワード・復旧キーの値を書かない
   - _Requirements: 5.2, 7.1, 7.3_
@@ -40,9 +40,9 @@ Issue: [#77](https://github.com/hitoshiichikawa/apple-business-go/issues/77) / D
   - _Requirements: 1.12, NFR 1.1, NFR 1.2_
 - [ ]* 6. 用意した Mac で確かめ、結果を文書に反映する
   - Mac の用意ができてから行う。実装 PR のマージまでにできなければ、後の PR で行う（PR 本文の確認事項に「未実施」と書く）
-  - 手順 0（送信なし）: `TestMdmCommand_MacFollowUp` で UDID の一致（ハードウェア UUID → だめならプロビジョニング UDID）、監視下、FileVault、ロックの状態、パスワードファイルを見る。一致しなければ送らずに止める
-  - **送信のたびに、ユーザーの許可を取る**（シリアル、種別、操作、時間帯）。順序は design の「実行の手順」: パスワードの設定 → 端末で確かめる → 改めて許可を取って解除 → 端末で確かめる → 改めて許可を取って復旧キーのローテーション（最後）
-  - 観測値（確定しなかった点 1・3・5・6・8、端末ごとの `status`、応答までの時間）を `docs/specs/77-mac-mdm-commands-livetest/impl-notes.md` に記録する。実機のシリアル・UDID・パスワード・復旧キーの値は書かない
+  - 手順 0（送信なし）: `TestMdmCommand_MacFollowUp` で UDID の一致（ハードウェア UUID → だめならプロビジョニング UDID）、監視下（記録のみ）、FileVault、ロックの状態、パスワードファイルを見る。一致しなければ送らずに止める
+  - **送信のたびに、ユーザーの許可を取る**（シリアル、種別、操作、時間帯）。順序は design の「実行の手順」: パスワードの設定 → 端末で確かめる → 改めて許可を取って解除 → 端末で確かめる →（試すと決めたら）FileVault を有効にして手順 0 で確かめる → 改めて許可を取って復旧キーのローテーション（最後）
+  - 観測値（確定しなかった点 1・3・5・6・8・11、端末ごとの `status`、応答までの時間）を `docs/specs/77-mac-mdm-commands-livetest/impl-notes.md` に記録する。実機のシリアル・UDID・パスワード・復旧キーの値は書かない
   - 確認できた挙動を docs（API リファレンス・データ型・SDK の doc コメント・`CHANGELOG.md`）の ✅（demo、日付）にする。`NewPassword` の doc コメントの解除についての文を結果に合わせる
   - 観測が design の仮案と食い違ったら、spec を書き換えずに PR 本文の「確認事項」に挙げる
   - _Requirements: 1.9, 1.10, 2.12, 2.13, 6.4, 7.2, 7.3_
