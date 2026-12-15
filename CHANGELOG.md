@@ -18,6 +18,7 @@
 
 ### Changed
 - `docs/apple-business-api-datatypes.md` / `docs/apple-business-api-reference.md` を API 2.9 の公式 DocC と実機結果で更新。reference.md に、これまで載っていなかった `/v1/mdmDevices` と `/v1/mdmDevices/{id}/details` の行を追加した。
+- docs と `livetest/README.md` に、3 回目の `ERASE_DEVICE` の記録と、消去の後の「承認待ち」の観測を追記（#80）。✅ demo 2026-12-15: 承認待ちになったのは 3 回中 1 回目だけ。demo テナントには AppleCare+ for Business のプランが無く、Apple Business のユーザガイドの「デバイスサブスクリプションのあるデバイスは手動の承認が要る」では説明できない（❓ 条件は不明）。
 
 ## [0.15.0] - 2026-11-06
 
