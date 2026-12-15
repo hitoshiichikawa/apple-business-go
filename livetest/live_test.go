@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -270,6 +271,137 @@ func TestReads_SucceedOrPermission403(t *testing.T) {
 	})
 	read("devices.ListMdmServers", func(ctx context.Context) error { _, e := devices.New(c).ListMdmServers(ctx, small); return e })
 	read("devices.ListMdmDevices", func(ctx context.Context) error { _, e := devices.New(c).ListMdmDevices(ctx, small); return e })
+	// mdmDevices の絞り込み・新属性（API 2.9、2026-12-08 追加）。全件は辿らず 1 ページ目（最大 100 件）を見る。
+	mdmFirstPage := func(ctx context.Context, f devices.MdmDeviceFilter) ([]devices.MdmDevice, error) {
+		var out []devices.MdmDevice
+		for d, err := range applebusiness.ListSeq[devices.MdmDeviceAttributes](ctx, c, "/v1/mdmDevices", f.Query(url.Values{"limit": {"100"}})) {
+			if err != nil {
+				return out, err
+			}
+			out = append(out, d)
+			if len(out) >= 100 {
+				break
+			}
+		}
+		return out, nil
+	}
+	mdmSeed := func(ctx context.Context, t *testing.T) []devices.MdmDevice {
+		t.Helper()
+		seed, err := mdmFirstPage(ctx, devices.MdmDeviceFilter{})
+		switch {
+		case applebusiness.IsForbidden(err):
+			t.Skipf("devices.ListMdmDevices: 403 (permission) — %v", err)
+		case err != nil:
+			t.Fatalf("devices.ListMdmDevices: %v", err)
+		case len(seed) == 0:
+			t.Skip("no devices enrolled in Apple's built-in device management service")
+		}
+		return seed
+	}
+	t.Run("devices.ListMdmDevicesFiltered(API 2.9)", func(t *testing.T) {
+		ctx := ctxFor(t)
+		first := mdmSeed(ctx, t)[0].Attributes
+		t.Logf("first mdmDevice: productFamily=%q model=%q deviceCapacity=%q", first.ProductFamily, first.Model, first.DeviceCapacity)
+
+		// fields[mdmDevices] に全属性と installedAppCount を並べても、ほかの属性が欠けないこと。
+		got, err := mdmFirstPage(ctx, devices.MdmDeviceFilter{SerialNumbers: []string{first.SerialNumber}, IncludeInstalledAppCount: true})
+		if err != nil {
+			t.Fatalf("filter[serialNumber] + installedAppCount: %v", err)
+		}
+		if len(got) != 1 || got[0].Attributes.SerialNumber != first.SerialNumber {
+			t.Errorf("filter[serialNumber]=%s returned %d device(s)", first.SerialNumber, len(got))
+		} else {
+			a := got[0].Attributes
+			if a.Model != first.Model || a.DeviceCapacity != first.DeviceCapacity || a.ProductFamily != first.ProductFamily || a.DeviceName != first.DeviceName {
+				t.Errorf("attributes differ with IncludeInstalledAppCount:\n got: %+v\nwant: %+v", a, first)
+			}
+			t.Logf("installedAppCount(%s)=%d", first.SerialNumber, a.InstalledAppCount)
+		}
+
+		// 1 台目と別のファミリでは、返った端末がすべてそのファミリであること（無視されていれば全件が返る）。
+		other := devices.MdmDeviceProductFamilyMac
+		if first.ProductFamily == other {
+			other = devices.MdmDeviceProductFamilyIPhone
+		}
+		got, err = mdmFirstPage(ctx, devices.MdmDeviceFilter{ProductFamilies: []string{other}})
+		if err != nil {
+			t.Fatalf("filter[productFamily]=%s: %v", other, err)
+		}
+		for _, d := range got {
+			if d.Attributes.ProductFamily != other {
+				t.Errorf("filter[productFamily]=%s returned %s with productFamily %q", other, d.ID, d.Attributes.ProductFamily)
+			}
+		}
+		t.Logf("filter[productFamily]=%s: %d device(s) on the first page", other, len(got))
+
+		// 容量（表示用の文字列）は端末の報告に依らず、1 台目自身も含めて一致する端末が返ること（demo 2026-12-09）。
+		if first.DeviceCapacity != "" {
+			got, err = mdmFirstPage(ctx, devices.MdmDeviceFilter{DeviceCapacities: []string{first.DeviceCapacity}})
+			if err != nil {
+				t.Fatalf("filter[deviceCapacity]=%s: %v", first.DeviceCapacity, err)
+			}
+			found := false
+			for _, d := range got {
+				found = found || d.Attributes.SerialNumber == first.SerialNumber
+				if d.Attributes.DeviceCapacity != first.DeviceCapacity {
+					t.Errorf("filter[deviceCapacity]=%s returned %s with deviceCapacity %q", first.DeviceCapacity, d.ID, d.Attributes.DeviceCapacity)
+				}
+			}
+			if !found {
+				t.Errorf("filter[deviceCapacity]=%s did not return %s", first.DeviceCapacity, first.SerialNumber)
+			}
+		}
+
+		future := time.Now().AddDate(10, 0, 0).Truncate(time.Second)
+		got, err = mdmFirstPage(ctx, devices.MdmDeviceFilter{LastCheckIn: devices.TimeFilter{GTE: future}})
+		if err != nil {
+			t.Fatalf("filter[lastCheckIn][GTE] (future): %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("filter[lastCheckIn][GTE]=%s (future) returned %d device(s)", future.Format(time.RFC3339), len(got))
+		}
+	})
+	t.Run("devices.MdmDeviceDetailsWithInstalledApps(API 2.9)", func(t *testing.T) {
+		ctx := ctxFor(t)
+		id := mdmSeed(ctx, t)[0].ID
+		plain, err := devices.New(c).MdmDeviceDetails(ctx, id)
+		if err != nil {
+			t.Fatalf("MdmDeviceDetails: %v", err)
+		}
+		withApps, err := devices.New(c).MdmDeviceDetailsWithInstalledApps(ctx, id)
+		if err != nil {
+			t.Fatalf("MdmDeviceDetailsWithInstalledApps: %v", err)
+		}
+		p, w := plain.Attributes, withApps.Attributes
+		t.Logf("details(%s): platform=%q buildVersion=%q udid set=%v isSupervised=%v isAppleSilicon=%v isUserApprovedMdm=%v isDeclarativeManagementEnabled=%v lastEnrollment=%q capacity=%d available=%d installedApps=%d",
+			id, w.Platform, w.BuildVersion, w.UDID != "", w.IsSupervised, w.IsAppleSilicon, w.IsUserApprovedMdm, w.IsDeclarativeManagementEnabled, w.LastEnrollment, w.DeviceCapacityInBytes, w.AvailableDeviceCapacityInBytes, len(w.InstalledApps))
+		// fields[mdmDeviceDetails] に全属性を並べても、既定の応答と同じ属性が返ること（installedApps を除く）。
+		p.InstalledApps, w.InstalledApps = nil, nil
+		if !reflect.DeepEqual(p, w) {
+			t.Errorf("attributes differ with installedApps requested:\n plain: %+v\n  with: %+v", p, w)
+		}
+	})
+	// 端末が報告する値の絞り込みは、最近チェックインした端末にしか一致しなかった（demo 2026-12-09:
+	// isSupervised=true が 9 台中 3 台、false が 0 台。9 台とも詳細は isSupervised=true）。
+	// また filter[model] はモデル識別子（カンマを含む）で 0 台だった。挙動が未確定のため記録のみ。
+	t.Run("devices.ListMdmDevicesFiltered device-reported filters (record only)", func(t *testing.T) {
+		ctx := ctxFor(t)
+		seed := mdmSeed(ctx, t)
+		for _, v := range []devices.BoolFilter{devices.FilterTrue, devices.FilterFalse} {
+			got, err := mdmFirstPage(ctx, devices.MdmDeviceFilter{IsSupervised: v})
+			if err != nil {
+				t.Fatalf("filter[isSupervised]=%s: %v", v, err)
+			}
+			t.Logf("filter[isSupervised]=%s: %d of %d device(s) on the first page", v, len(got), len(seed))
+		}
+		if m := seed[0].Attributes.Model; m != "" {
+			got, err := mdmFirstPage(ctx, devices.MdmDeviceFilter{Models: []string{m}})
+			if err != nil {
+				t.Fatalf("filter[model]=%s: %v", m, err)
+			}
+			t.Logf("filter[model]=%s: %d device(s) on the first page", m, len(got))
+		}
+	})
 	read("people.ListUsers", func(ctx context.Context) error { _, e := people.New(c).ListUsers(ctx, small); return e })
 	read("people.ListUserGroups", func(ctx context.Context) error { _, e := people.New(c).ListUserGroups(ctx, small); return e })
 	read("orgunits.List", func(ctx context.Context) error { _, e := orgunits.New(c).List(ctx, small); return e })

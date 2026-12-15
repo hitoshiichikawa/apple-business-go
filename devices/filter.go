@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,10 +77,7 @@ type TimeFilter struct {
 // or fields[orgDevices]) plus the filter's. base may be nil and is not
 // modified. A non-empty filter field replaces the same-named parameter in base.
 func (f DeviceFilter) Query(base url.Values) url.Values {
-	q := make(url.Values, len(base)+7)
-	for k, v := range base {
-		q[k] = append([]string(nil), v...)
-	}
+	q := cloneValues(base)
 	setFilterList(q, "filter[serialNumber]", f.SerialNumbers)
 	setFilterList(q, "filter[orderNumber]", f.OrderNumbers)
 	setFilterList(q, "filter[productFamily]", f.ProductFamilies)
@@ -98,24 +96,82 @@ func (s *Service) ListFiltered(ctx context.Context, f DeviceFilter, q url.Values
 	return applebusiness.List[DeviceAttributes](ctx, s.c, "/v1/orgDevices", f.Query(q))
 }
 
+// BoolFilter filters on a Boolean attribute. The zero value applies no filter.
+type BoolFilter string
+
+// Values of BoolFilter.
+const (
+	FilterTrue  BoolFilter = "true"
+	FilterFalse BoolFilter = "false"
+)
+
+// VersionFilter filters on a version string such as an OS or app version
+// (e.g. "26.1"). Empty strings are omitted. Apple compares the values; the
+// SDK sends them unchanged.
+type VersionFilter struct {
+	Equal []string // filter[<attribute>] (comma-separated)
+	GT    string   // filter[<attribute>][GT]: greater than
+	GTE   string   // filter[<attribute>][GTE]: greater than or equal to
+	LT    string   // filter[<attribute>][LT]: less than
+	LTE   string   // filter[<attribute>][LTE]: less than or equal to
+}
+
+// CapacityFilter filters on a storage capacity in bytes. Zero values are
+// omitted, so use GTE 1 rather than GT 0.
+type CapacityFilter struct {
+	Equal []int64 // filter[<attribute>] (comma-separated)
+	GT    int64   // filter[<attribute>][GT]: greater than
+	GTE   int64   // filter[<attribute>][GTE]: greater than or equal to
+	LT    int64   // filter[<attribute>][LT]: less than
+	LTE   int64   // filter[<attribute>][LTE]: less than or equal to
+}
+
 // apply は filter[<attr>] と範囲指定 filter[<attr>][GT|GTE|LT|LTE] を q に設定する。
 func (t TimeFilter) apply(q url.Values, attr string) {
-	key := "filter[" + attr + "]"
 	eq := make([]string, 0, len(t.Equal))
 	for _, v := range t.Equal {
-		if !v.IsZero() {
-			eq = append(eq, filterTimeString(v))
-		}
+		eq = append(eq, filterTimeString(v))
 	}
+	setRange(q, attr, eq, filterTimeString(t.GT), filterTimeString(t.GTE), filterTimeString(t.LT), filterTimeString(t.LTE))
+}
+
+func (v VersionFilter) apply(q url.Values, attr string) {
+	setRange(q, attr, v.Equal, v.GT, v.GTE, v.LT, v.LTE)
+}
+
+func (c CapacityFilter) apply(q url.Values, attr string) {
+	eq := make([]string, 0, len(c.Equal))
+	for _, v := range c.Equal {
+		eq = append(eq, capacityString(v))
+	}
+	setRange(q, attr, eq, capacityString(c.GT), capacityString(c.GTE), capacityString(c.LT), capacityString(c.LTE))
+}
+
+func (b BoolFilter) apply(q url.Values, key string) {
+	if b != "" {
+		q.Set(key, string(b))
+	}
+}
+
+// setRange は filter[<attr>]（空文字列を除いてカンマ区切り）と、空でない範囲指定
+// filter[<attr>][GT|GTE|LT|LTE] を q に設定する。
+func setRange(q url.Values, attr string, eq []string, gt, gte, lt, lte string) {
+	key := "filter[" + attr + "]"
 	setFilterList(q, key, eq)
-	for _, op := range []struct {
-		suffix string
-		v      time.Time
-	}{{"[GT]", t.GT}, {"[GTE]", t.GTE}, {"[LT]", t.LT}, {"[LTE]", t.LTE}} {
-		if !op.v.IsZero() {
-			q.Set(key+op.suffix, filterTimeString(op.v))
+	for _, op := range []struct{ suffix, v string }{{"[GT]", gt}, {"[GTE]", gte}, {"[LT]", lt}, {"[LTE]", lte}} {
+		if op.v != "" {
+			q.Set(key+op.suffix, op.v)
 		}
 	}
+}
+
+// cloneValues は base の複製を返す（base は nil でもよく、変更しない）。
+func cloneValues(base url.Values) url.Values {
+	q := make(url.Values, len(base)+8)
+	for k, v := range base {
+		q[k] = append([]string(nil), v...)
+	}
+	return q
 }
 
 // setFilterList は空文字列を除いた値をカンマ区切りで 1 つのパラメータに設定する。
@@ -132,4 +188,18 @@ func setFilterList(q url.Values, key string, vals []string) {
 	}
 }
 
-func filterTimeString(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+// filterTimeString は UTC の RFC 3339（秒精度）を返す。ゼロ値は空文字列（送らない）。
+func filterTimeString(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// capacityString は 10 進の文字列を返す。0 は空文字列（送らない）。
+func capacityString(n int64) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.FormatInt(n, 10)
+}

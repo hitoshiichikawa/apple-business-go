@@ -208,6 +208,11 @@ func (d *dumper) run() {
 			// related の …/devices は GET_RELATED 不可。メンバーシップは relationships（IDのみ）から。
 			d.list("/v1/mdmServers/" + esc(id) + "/relationships/devices")
 		}
+		// Apple の組み込みデバイス管理サービスに登録されたデバイス。ID はシリアル番号。
+		// installedAppCount / installedApps（API 2.9）は fields で指定したときだけ値が入る。
+		if id := firstID(d.list("/v1/mdmDevices")); id != "" {
+			d.get("/v1/mdmDevices/" + esc(id) + "/details")
+		}
 	}
 
 	// 3. Users

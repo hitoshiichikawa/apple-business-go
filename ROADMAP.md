@@ -31,7 +31,7 @@ flowchart LR
 | 区分 | 項目 | 状態 |
 |---|---|---|
 | `applebusiness` | OAuth2（ES256 JWT）/ リトライ / ページング / JSON:API / 汎用ヘルパ（List/Get/Relationship/Create/Update/Delete/ModifyRelationship） | ✅ |
-| `devices` | orgDevices / mdmServers（CRUD、API 2.1） / appleCareCoverage / 割り当て・解除アクティビティ / MDM移行アクティビティ（API 2.3） / リリースアクティビティ（API 2.4） / mdmDevices（一覧・詳細） / Activation Lock ステータス（API 2.5） | ✅ |
+| `devices` | orgDevices（絞り込み、API 2.7） / mdmServers（CRUD、API 2.1） / appleCareCoverage / 割り当て・解除アクティビティ / MDM移行アクティビティ（API 2.3） / リリースアクティビティ（API 2.4） / mdmDevices（一覧・詳細。絞り込み・新属性・インストール済みアプリ、API 2.9） / Activation Lock ステータス（API 2.5） | ✅ |
 | `people` | users / userGroups | ✅ |
 | `orgunits` | organizationalUnits（一覧・単体・所属ユーザー、読み取り、API 2.2） | ✅ |
 | `webhooks` | Webhook 管理 API（一覧・単体・作成・更新・削除・配信一覧・再配信・ping、API 2.8）と受信の補助（署名検証・通知本文の解析） | ✅ |
@@ -62,7 +62,7 @@ flowchart LR
 | パッケージ | 内容 | 状態 |
 |---|---|---|
 | `applebusiness` | コア（認証/通信/ページング/リトライ/汎用ヘルパ） | 実装済み |
-| `devices` | orgDevices / mdmServers（CRUD、API 2.1） / appleCareCoverage / activationLockStatus（API 2.5） / activities（割り当て・解除・MDM移行・リリース） / mdmDevices（一覧・詳細） | 実装済み |
+| `devices` | orgDevices / mdmServers（CRUD、API 2.1） / appleCareCoverage / activationLockStatus（API 2.5） / activities（割り当て・解除・MDM移行・リリース） / mdmDevices（一覧・詳細、API 2.9 の絞り込み・新属性） | 実装済み（API 2.9 のデバイス管理コマンド `mdmCommandExecutions` は未対応） |
 | `people` | users / userGroups | 実装済み |
 | `orgunits` | organizationalUnits（読み取り、API 2.2） | 実装済み |
 | `webhooks` | Webhook 管理 API（API 2.8） | 実装済み |

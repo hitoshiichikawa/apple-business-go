@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### Added
+- **Apple MDM 登録デバイスの絞り込み（Apple Business API 2.9、2026-12-08 追加）**: `devices.ListMdmDevicesFiltered(ctx, f, q)` と `devices.MdmDeviceFilter` を追加。`GET /v1/mdmDevices` の `filter[...]`（シリアル・名前・製品ファミリ・マーケティング名・モデル識別子・プラットフォーム・容量・登録種別・UDID・ビルド・OS バージョンとその範囲・リリース版か・監視／Apple シリコン／マルチユーザ／SIP／ファイアウォール／FileVault・最終チェックイン／最終登録の日時範囲・空き／総容量（バイト）の範囲・インストール済みアプリの bundle ID／名前／バージョン範囲）をすべて扱う。`MdmDeviceFilter.Query(base)` は新しい `url.Values` を返し（`base` は変更しない）、`ListMdmDevices` や `applebusiness.ListSeq` にも渡せる。値の型として `BoolFilter`（`FilterTrue` / `FilterFalse`）、`VersionFilter`、`CapacityFilter` を追加し、日時は既存の `TimeFilter` を使う。`IncludeInstalledAppCount` で `installedAppCount` も返す（`fields[mdmDevices]` に追加。base に無ければ DocC の全属性を並べる）。📄 クエリ名・値は公式 DocC（`get-apple-mdm-enrolled-devices`）どおり。✅ 実テナント（2026-12-09、`livetest`）で `filter[serialNumber]` / `filter[productFamily]` / `filter[platform]` / `filter[enrollmentType]` / `filter[deviceCapacity]` / `filter[lastCheckIn][GTE]` が効くことを確認。⚠️ ✅ 同じテナントで、`filter[isSupervised]` / `filter[osVersion]` / `filter[lastCheckIn]` / `filter[deviceCapacityInBytes]` など端末が報告する値の絞り込みは、最近チェックインした端末（9 台中 3 台）にしか一致しなかった。`filter[model]` はモデル識別子（カンマを含む）で 0 台だった（❓ 原因はいずれも不明。godoc と docs に記載）。
+- `devices.MdmDeviceDetailsWithInstalledApps(ctx, id)`（API 2.9）: 端末のインストール済みアプリ（最大 100 件）も返す詳細取得。`installedApps` は `fields[mdmDeviceDetails]` で指定したときだけ返り、`fields` を指定すると指定した属性だけが返るため、DocC の全 30 属性を並べて送る。✅ 実テナントで、全属性を並べた応答が既定の応答と同じ属性を返すことを確認（demo にアプリの入った端末が無く、`installedApps` の要素は 📄 のみ）。
+- mdmDevices の新属性（API 2.9）: `MdmDeviceAttributes` に `Model` / `DeviceCapacity` / `InstalledAppCount`、`MdmDeviceDetailAttributes` に `UDID` / `BuildVersion` / `IsSupervised` / `IsAppleSilicon` / `IsMultiUser` / `IsSystemIntegrityProtectionEnabled` / `IsUserApprovedMdm` / `IsDeclarativeManagementEnabled` / `LastEnrollment` / `DeviceCapacityInBytes` / `AvailableDeviceCapacityInBytes` / `InstalledApps`、型 `InstalledApp`。定数 `MdmDeviceProductFamily*`（`PRODUCT_FAMILY_*`。✅ 一覧の `productFamily` もこの表記）、`Platform*`（`filter[platform]` 用。✅ 詳細の `platform` はモデル識別子で、この値ではない）、`EnrollmentType*`。
+- `livetest` に mdmDevices の絞り込み・詳細の実機確認（読み取りのみ）を追加。端末が報告する値の絞り込みとモデル識別子での絞り込みは、結果を記録するだけで成否は判定しない。`examples/dump-all` に `/v1/mdmDevices` と `/details` を追加。
+
+### Deprecated
+- `MdmDeviceDetailAttributes.StorageFreeCapacity` / `StorageTotalCapacity`（GB）: Apple が API 2.9 で非推奨にしたため。`AvailableDeviceCapacityInBytes` / `DeviceCapacityInBytes` を使うこと（フィールドは引き続きデコードされる）。
+
+### Changed
+- `docs/apple-business-api-datatypes.md` / `docs/apple-business-api-reference.md` を API 2.9 の公式 DocC と実機結果で更新。reference.md に、これまで載っていなかった `/v1/mdmDevices` と `/v1/mdmDevices/{id}/details` の行を追加した。
+
 ## [0.15.0] - 2026-11-06
 
 ### Added

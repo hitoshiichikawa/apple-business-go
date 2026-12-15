@@ -24,7 +24,7 @@ go run ./examples/dump-all -json > dump.json  # 機械可読(JSON配列)で保�
 
 ## 叩く順番（GETのみ）
 1. **Devices**: `/v1/orgDevices` → `/v1/orgDevices/{id}` → `/assignedServer` → `/appleCareCoverage` → `/activationLockStatus`（API 2.5）
-2. **Device Management Services**: `/v1/mdmServers` → `/v1/mdmServers/{id}` → `/relationships/devices`
+2. **Device Management Services**: `/v1/mdmServers` → `/v1/mdmServers/{id}` → `/relationships/devices`、`/v1/mdmDevices` → `/v1/mdmDevices/{id}/details`
 3. **Users**: `/v1/users` → `/v1/users/{id}`
 4. **UserGroups**: `/v1/userGroups` → `/v1/userGroups/{id}` → `/relationships/users`
 5. **Apps / Packages**: `/v1/apps`(→`/{id}`) / `/v1/packages`(→`/{id}`)
