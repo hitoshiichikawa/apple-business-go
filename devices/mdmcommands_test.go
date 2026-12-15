@@ -1,11 +1,176 @@
 package devices
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
+	"github.com/hitoshiichikawa/apple-business-go/internal/testutil"
 )
+
+// DocC の例（create-a-mdmcommandexecution / get-mdmcommandexecution-information、2026-12-09 取得）。
+const (
+	doccExecuteRequest = `{
+  "data": {
+    "type": "mdmCommandExecutions",
+    "attributes": {
+      "commandType": "DEVICE_LOCK",
+      "channel": "DEVICE",
+      "targets": [
+        { "serialNumber": "DNQG1234ABCD" },
+        { "serialNumber": "FVFX5678EFGH" }
+      ],
+      "commandParam": {
+        "message": "This device has been locked by your administrator.",
+        "phoneNumber": "1-800-555-0199"
+      }
+    }
+  }
+}`
+	doccExecuteResponse = `{
+  "data": {
+    "type": "mdmCommandExecutions",
+    "id": "A3C7E49F18DB4B2FA6D8E91C53720BDE",
+    "attributes": {
+      "commandType": "DEVICE_LOCK",
+      "channel": "DEVICE",
+      "devicesAccepted": 2,
+      "devicesRejected": 0
+    },
+    "links": {
+      "self": "https://api-business.apple.com/v1/mdmCommandExecutions/A3C7E49F18DB4B2FA6D8E91C53720BDE"
+    }
+  },
+  "links": {
+    "self": "https://api-business.apple.com/v1/mdmCommandExecutions/A3C7E49F18DB4B2FA6D8E91C53720BDE"
+  }
+}`
+	doccGetResponse = `{
+  "data": {
+    "type": "mdmCommandExecutions",
+    "id": "A3C7E49F18DB4B2FA6D8E91C53720BDE",
+    "attributes": {
+      "commandType": "DEVICE_LOCK",
+      "channel": "DEVICE",
+      "createdDateTime": "2026-09-15T14:30:00Z",
+      "statusSummary": {
+        "total": 2,
+        "pending": 0,
+        "acknowledged": 1,
+        "error": 1
+      },
+      "perDeviceStatus": [
+        {
+          "serialNumber": "DNQG1234ABCD",
+          "status": "Acknowledged",
+          "respondedAtDateTime": "2026-09-15T14:31:12Z"
+        },
+        {
+          "serialNumber": "FVFX5678EFGH",
+          "status": "Error",
+          "respondedAtDateTime": "2026-09-15T14:31:45Z",
+          "errorChain": [
+            {
+              "localizedDescription": "The device is not supervised.",
+              "errorCode": 12064,
+              "errorDomain": "MCMDMErrorDomain"
+            }
+          ]
+        }
+      ]
+    },
+    "links": {
+      "self": "https://api-business.apple.com/v1/mdmCommandExecutions/A3C7E49F18DB4B2FA6D8E91C53720BDE"
+    }
+  },
+  "links": {
+    "self": "https://api-business.apple.com/v1/mdmCommandExecutions/A3C7E49F18DB4B2FA6D8E91C53720BDE"
+  }
+}`
+)
+
+// recordedRequest は偽の API サーバが受け取ったリクエスト。
+type recordedRequest struct {
+	Method, EscapedPath string
+	Body                []byte
+}
+
+// fakeAPI は受け取ったリクエストを記録し、respond の返す応答（status と本文）を返す偽の API サーバ。
+type fakeAPI struct {
+	mu       sync.Mutex
+	requests []recordedRequest
+	respond  func(n int, r *http.Request) (int, http.Header, string) // n は 0 始まりの受信回数
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	n := len(f.requests)
+	f.requests = append(f.requests, recordedRequest{Method: r.Method, EscapedPath: r.URL.EscapedPath(), Body: body})
+	f.mu.Unlock()
+	status, header, resp := f.respond(n, r)
+	for k, v := range header {
+		w.Header()[k] = v
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, resp)
+}
+
+func (f *fakeAPI) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+func (f *fakeAPI) request(t *testing.T, i int) recordedRequest {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if i >= len(f.requests) {
+		t.Fatalf("request %d not received (got %d)", i, len(f.requests))
+	}
+	return f.requests[i]
+}
+
+// newFakeAPI は常に同じ応答を返す偽の API サーバと、それにつながる Service を返す。
+func newFakeAPI(t *testing.T, status int, body string) (*fakeAPI, *Service) {
+	t.Helper()
+	f := &fakeAPI{respond: func(int, *http.Request) (int, http.Header, string) { return status, nil, body }}
+	return f, New(testutil.NewClient(t, f))
+}
+
+// jsonValue は JSON をキーの順序や空白に依らず比べられる値にする。
+func jsonValue(t *testing.T, raw []byte) any {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("invalid JSON %s: %v", raw, err)
+	}
+	return v
+}
+
+// sentAttributes は送信された本文の data.attributes を返す。
+func sentAttributes(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	v, _ := jsonValue(t, body).(map[string]any)
+	data, _ := v["data"].(map[string]any)
+	attrs, ok := data["attributes"].(map[string]any)
+	if !ok {
+		t.Fatalf("no data.attributes in %s", body)
+	}
+	return attrs
+}
+
+func boolPtr(b bool) *bool { return &b }
 
 // serials は n 件の仮のシリアル（SN000, SN001, ...）を返す。
 func serials(n int) []string {
@@ -128,5 +293,230 @@ func TestValidateMdmCommandInput_ErrorOmitsParameterValues(t *testing.T) {
 				t.Errorf("error message contains a parameter value: %q", err.Error())
 			}
 		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 実行（Req 1 / 2 / 5.1 / 5.2）
+
+func TestExecuteMdmCommand_SendsDocCRequestBody(t *testing.T) {
+	// Arrange: DocC の要求例と同じ入力（1.1）。
+	f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	in := ExecuteMdmCommandInput{
+		CommandType:   MdmCommandDeviceLock,
+		Channel:       MdmCommandChannelDevice,
+		SerialNumbers: []string{"DNQG1234ABCD", "FVFX5678EFGH"},
+		Params: &MdmCommandParams{
+			Message:     "This device has been locked by your administrator.",
+			PhoneNumber: "1-800-555-0199",
+		},
+	}
+	// Act
+	if _, err := svc.ExecuteMdmCommand(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	// Assert
+	req := f.request(t, 0)
+	if req.Method != http.MethodPost || req.EscapedPath != "/v1/mdmCommandExecutions" {
+		t.Errorf("sent %s %s, want POST /v1/mdmCommandExecutions", req.Method, req.EscapedPath)
+	}
+	if got, want := jsonValue(t, req.Body), jsonValue(t, []byte(doccExecuteRequest)); !reflect.DeepEqual(got, want) {
+		t.Errorf("body differs from Apple's example:\n got: %s\nwant: %s", req.Body, doccExecuteRequest)
+	}
+}
+
+func TestExecuteMdmCommand_Channel(t *testing.T) {
+	cases := map[string]struct{ in, want string }{
+		"未指定のとき DEVICE を送る (1.2)": {"", "DEVICE"},
+		"指定したときその値を送る (1.3)":      {"USER", "USER"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+			// Act
+			_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+				CommandType: MdmCommandDisableLostMode, Channel: c.in, SerialNumbers: []string{"SN1"},
+			})
+			// Assert
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sentAttributes(t, f.request(t, 0).Body)["channel"]; got != c.want {
+				t.Errorf("channel = %v, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestExecuteMdmCommand_OmitsCommandParamWhenParamsNil(t *testing.T) {
+	// Arrange (1.4)
+	f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandClearPasscode, SerialNumbers: []string{"SN1"},
+	})
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sentAttributes(t, f.request(t, 0).Body)["commandParam"]; ok {
+		t.Errorf("commandParam sent although Params is nil: %s", f.request(t, 0).Body)
+	}
+}
+
+func TestExecuteMdmCommand_SendsExplicitFalse(t *testing.T) {
+	// Arrange (1.5)
+	f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandEraseDevice, SerialNumbers: []string{"SN1"},
+		Params: &MdmCommandParams{PreserveDataPlan: boolPtr(false), DisallowProximitySetup: boolPtr(true)},
+	})
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	param, _ := sentAttributes(t, f.request(t, 0).Body)["commandParam"].(map[string]any)
+	if v, ok := param["preserveDataPlan"]; !ok || v != false {
+		t.Errorf("preserveDataPlan = %v (present %v), want false", v, ok)
+	}
+	if v := param["disallowProximitySetup"]; v != true {
+		t.Errorf("disallowProximitySetup = %v, want true", v)
+	}
+	if len(param) != 2 {
+		t.Errorf("commandParam = %v, want only the two Booleans", param)
+	}
+}
+
+func TestExecuteMdmCommand_DecodesDocCResponse(t *testing.T) {
+	// Arrange (1.6)
+	_, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	// Act
+	exec, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandPlayLostModeSound, SerialNumbers: []string{"DNQG1234ABCD", "FVFX5678EFGH"},
+	})
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := exec.Attributes
+	if exec.ID != "A3C7E49F18DB4B2FA6D8E91C53720BDE" || exec.Type != "mdmCommandExecutions" ||
+		a.CommandType != MdmCommandDeviceLock || a.Channel != MdmCommandChannelDevice ||
+		a.DevicesAccepted != 2 || a.DevicesRejected != 0 {
+		t.Errorf("execution = %+v", exec)
+	}
+}
+
+func TestExecuteMdmCommand_ReturnsAPIErrorWithStatusAndCode(t *testing.T) {
+	// Arrange (1.7)
+	_, svc := newFakeAPI(t, http.StatusUnprocessableEntity,
+		`{"errors":[{"status":"422","code":"ENTITY_UNPROCESSABLE","title":"t","detail":"d"}]}`)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandDisableLostMode, SerialNumbers: []string{"SN1"},
+	})
+	// Assert
+	var ae *applebusiness.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusUnprocessableEntity ||
+		len(ae.Errors) != 1 || ae.Errors[0].Code != "ENTITY_UNPROCESSABLE" {
+		t.Fatalf("err = %v, want *APIError 422 ENTITY_UNPROCESSABLE", err)
+	}
+}
+
+func TestExecuteMdmCommand_SendsUnknownCommandTypeUnchanged(t *testing.T) {
+	// Arrange (1.9)
+	f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: "FUTURE_COMMAND", SerialNumbers: []string{"SN1"},
+	})
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sentAttributes(t, f.request(t, 0).Body)["commandType"]; got != "FUTURE_COMMAND" {
+		t.Errorf("commandType = %v, want FUTURE_COMMAND", got)
+	}
+}
+
+func TestExecuteMdmCommand_InvalidInputSendsNoRequest(t *testing.T) {
+	cases := map[string]ExecuteMdmCommandInput{
+		"種別が空 (2.1)":         {SerialNumbers: []string{"SN1"}},
+		"シリアルが 0 件 (2.2)":    {CommandType: MdmCommandPlayLostModeSound},
+		"シリアルが 101 件 (2.3)":  {CommandType: MdmCommandPlayLostModeSound, SerialNumbers: serials(101)},
+		"空のシリアル (2.4)":       {CommandType: MdmCommandPlayLostModeSound, SerialNumbers: []string{""}},
+		"紛失モードの必須項目なし (2.5)": {CommandType: MdmCommandEnableLostMode, SerialNumbers: []string{"SN1"}},
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+			// Act
+			_, err := svc.ExecuteMdmCommand(context.Background(), in)
+			// Assert
+			if !errors.Is(err, ErrInvalidMdmCommand) {
+				t.Errorf("err = %v, want ErrInvalidMdmCommand", err)
+			}
+			if n := f.count(); n != 0 {
+				t.Errorf("server received %d request(s), want 0", n)
+			}
+		})
+	}
+}
+
+func TestExecuteMdmCommand_SendsExactly100Targets(t *testing.T) {
+	// Arrange (2.6)
+	f, svc := newFakeAPI(t, http.StatusCreated, doccExecuteResponse)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandPlayLostModeSound, SerialNumbers: serials(100),
+	})
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, _ := sentAttributes(t, f.request(t, 0).Body)["targets"].([]any)
+	if len(targets) != 100 {
+		t.Errorf("sent %d targets, want 100", len(targets))
+	}
+}
+
+func TestExecuteMdmCommand_DoesNotRetryOn5xx(t *testing.T) {
+	// Arrange (5.1)
+	f, svc := newFakeAPI(t, http.StatusInternalServerError, `{"errors":[{"status":"500","code":"INTERNAL_ERROR"}]}`)
+	// Act
+	_, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandDisableLostMode, SerialNumbers: []string{"SN1"},
+	})
+	// Assert
+	var ae *applebusiness.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusInternalServerError {
+		t.Errorf("err = %v, want *APIError 500", err)
+	}
+	if n := f.count(); n != 1 {
+		t.Errorf("server received %d POST(s), want 1", n)
+	}
+}
+
+func TestExecuteMdmCommand_RetriesOn429(t *testing.T) {
+	// Arrange (5.2): 1 回目は 429（Retry-After: 1）、2 回目は 201。
+	f := &fakeAPI{respond: func(n int, _ *http.Request) (int, http.Header, string) {
+		if n == 0 {
+			return http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}}, `{"errors":[{"status":"429","code":"RATE_LIMIT_EXCEEDED"}]}`
+		}
+		return http.StatusCreated, nil, doccExecuteResponse
+	}}
+	svc := New(testutil.NewClient(t, f))
+	// Act
+	exec, err := svc.ExecuteMdmCommand(context.Background(), ExecuteMdmCommandInput{
+		CommandType: MdmCommandDisableLostMode, SerialNumbers: []string{"SN1"},
+	})
+	// Assert
+	if err != nil || exec == nil {
+		t.Fatalf("exec = %v, err = %v, want the 201 response", exec, err)
+	}
+	if n := f.count(); n != 2 {
+		t.Errorf("server received %d POST(s), want 2", n)
 	}
 }

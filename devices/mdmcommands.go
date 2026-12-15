@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -212,4 +213,60 @@ func validateMdmCommandInput(in ExecuteMdmCommandInput) error {
 		return fmt.Errorf("%w: %s requires message or phoneNumber", ErrInvalidMdmCommand, MdmCommandEnableLostMode)
 	}
 	return nil
+}
+
+// mdmCommandExecutionCreate is the request body of POST /v1/mdmCommandExecutions
+// (MdmCommandExecutionCreateRequest).
+type mdmCommandExecutionCreate struct {
+	Data struct {
+		Type       string `json:"type"`
+		Attributes struct {
+			CommandType  string             `json:"commandType"`
+			Channel      string             `json:"channel"`
+			Targets      []mdmCommandTarget `json:"targets"`
+			CommandParam *MdmCommandParams  `json:"commandParam,omitempty"`
+		} `json:"attributes"`
+	} `json:"data"`
+}
+
+// mdmCommandTarget is one entry of targets (MdmCommandTarget).
+type mdmCommandTarget struct {
+	SerialNumber string `json:"serialNumber"`
+}
+
+// ExecuteMdmCommand sends a device management command to the devices with the
+// given serial numbers (POST /v1/mdmCommandExecutions, API 2.9+) and returns
+// the execution: its ID, DevicesAccepted and DevicesRejected. Wait for the
+// devices' responses with PollMdmCommandExecution.
+//
+// The command acts on real devices, and some commands cannot be undone:
+// MdmCommandEraseDevice erases all content and settings. Restrict who can call
+// this in your application and keep an audit log.
+//
+// The input is checked against the constraints Apple documents before
+// sending; a violation returns an error wrapping ErrInvalidMdmCommand and
+// sends nothing. A 429 is retried (the API did not process the request). A 5xx
+// or a network error is returned without retrying, because the command may
+// already have been accepted; the API cannot list executions, so before
+// sending again, check the devices' state with MdmDeviceDetails (for example
+// DeviceEraseStatus, DeviceLockStatus or LostModeStatus). An API error is
+// returned as *applebusiness.APIError with its status code and error codes.
+func (s *Service) ExecuteMdmCommand(ctx context.Context, in ExecuteMdmCommandInput) (*MdmCommandExecution, error) {
+	if err := validateMdmCommandInput(in); err != nil {
+		return nil, err
+	}
+	var body mdmCommandExecutionCreate
+	body.Data.Type = "mdmCommandExecutions"
+	attrs := &body.Data.Attributes
+	attrs.CommandType = in.CommandType
+	attrs.Channel = in.Channel
+	if attrs.Channel == "" {
+		attrs.Channel = MdmCommandChannelDevice
+	}
+	attrs.Targets = make([]mdmCommandTarget, len(in.SerialNumbers))
+	for i, sn := range in.SerialNumbers {
+		attrs.Targets[i] = mdmCommandTarget{SerialNumber: sn}
+	}
+	attrs.CommandParam = in.Params
+	return applebusiness.Create[MdmCommandExecutionAttributes](ctx, s.c, "/v1/mdmCommandExecutions", body)
 }
