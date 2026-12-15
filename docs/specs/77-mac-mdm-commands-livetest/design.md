@@ -207,7 +207,7 @@ type MdmCommandParams struct {
 - `CurrentPassword` / `Password` は `string` のまま（空を送る必要が無い）。
 - #68 で入れた型で、v0.16.0 は未リリース。リリース済みの版の利用者には影響しない（NFR 1.1）。CHANGELOG の Unreleased の
   #68 の項に、型を書き添える。
-- 実機で解除を確かめたら（Task 6）、doc コメントの最後の文を結果に合わせて書き換える（Req 6.4）。
+- 実機で解除を確かめたら（Task 6）、doc コメントの解除についての文を、結果に合わせて書き換える（Req 6.4）。
 
 **採らなかった案**: `ClearPassword bool` を足して `MarshalJSON` で `"newPassword": ""` を出す案。意図は明示的になるが、
 独自の `MarshalJSON` と、`NewPassword` と両方が設定されたときの扱いが要る。ほかのフィールドと書き方がそろわない。

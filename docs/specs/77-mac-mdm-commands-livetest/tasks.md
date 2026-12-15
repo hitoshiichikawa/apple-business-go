@@ -43,7 +43,7 @@ Issue: [#77](https://github.com/hitoshiichikawa/apple-business-go/issues/77) / D
   - 手順 0（送信なし）: `TestMdmCommand_MacFollowUp` で UDID の一致（ハードウェア UUID → だめならプロビジョニング UDID）、監視下、FileVault、ロックの状態、パスワードファイルを見る。一致しなければ送らずに止める
   - **送信のたびに、ユーザーの許可を取る**（シリアル、種別、操作、時間帯）。順序は design の「実行の手順」: パスワードの設定 → 端末で確かめる → 改めて許可を取って解除 → 端末で確かめる → 改めて許可を取って復旧キーのローテーション（最後）
   - 観測値（確定しなかった点 1・3・5・6・8、端末ごとの `status`、応答までの時間）を `docs/specs/77-mac-mdm-commands-livetest/impl-notes.md` に記録する。実機のシリアル・UDID・パスワード・復旧キーの値は書かない
-  - 確認できた挙動を docs（API リファレンス・データ型・SDK の doc コメント・`CHANGELOG.md`）の ✅（demo、日付）にする。`NewPassword` の doc コメントの最後の文を結果に合わせる
+  - 確認できた挙動を docs（API リファレンス・データ型・SDK の doc コメント・`CHANGELOG.md`）の ✅（demo、日付）にする。`NewPassword` の doc コメントの解除についての文を結果に合わせる
   - 観測が design の仮案と食い違ったら、spec を書き換えずに PR 本文の「確認事項」に挙げる
   - _Requirements: 1.9, 1.10, 2.12, 2.13, 6.4, 7.2, 7.3_
   - _Depends: 4, 5_
