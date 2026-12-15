@@ -215,7 +215,9 @@ if final != nil { // the last state, even when err is ctx.Err()
   `MdmDeviceDetails` (`LostModeStatus`, `DeviceEraseStatus`, ...) before sending again.
 - `PollMdmCommandExecution` stops when `StatusSummary.Pending` reaches 0 or the execution
   reports an `Error`. When ctx ends it returns the last state it got with `ctx.Err()`.
-  An offline device keeps `Pending` above 0, so always set a deadline.
+  An offline device keeps `Pending` above 0, so always set a deadline. In a real tenant
+  an erased device never reported a response (`ERASE_DEVICE` stayed `PENDING` even after
+  the device enrolled again): check the device instead of waiting.
 - Several details are not documented by Apple (for example the possible
   `PerDeviceStatus.Status` values and how rejected devices are counted); see
   [`docs/apple-business-api-reference.md`](./docs/apple-business-api-reference.md) §3.7.
