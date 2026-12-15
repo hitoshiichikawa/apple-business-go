@@ -95,6 +95,7 @@ AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル> \
 | `AXM_LIVETEST_DESTRUCTIVE` | `CLEAR_PASSCODE` または `ERASE_DEVICE`（この実行で送る 1 種類。ほかの値は送らずに失敗） |
 | `AXM_LIVETEST_DESTRUCTIVE_SERIAL` | 対象端末のシリアル 1 つ（空・`,` や空白を含む値は送らずに失敗） |
 | `AXM_LIVETEST_DESTRUCTIVE_IMEI` | 対象端末の IMEI（下の「IMEI の書き写し」。空白を除いて数字 15 桁でなければ送らずに失敗） |
+| `AXM_LIVETEST_DESTRUCTIVE_WATCH` | 読み取りのテスト（`TestMdmCommand_DestructiveFollowUp`）だけで使う。端末の状態の推移を記録する時間（例 `30m`、最大 `2h`）。詳細が読めたら早めに終える |
 
 **端末の準備**
 
@@ -131,7 +132,7 @@ AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル> \
    ```
 
 2. `CLEAR_PASSCODE` を 1 回送り、端末でパスコードが外れたかを目で見て記録する。
-   送信前の確認と送信に最大 10 分、応答の記録に最大 10 分（`ERASE_DEVICE`。`CLEAR_PASSCODE` は 5 分）、送信後の端末の情報の取得に最大 5 分かかるので、`-timeout 30m` を付けます。
+   送信前の確認と送信に最大 10 分、応答の記録に最大 5 分、送信後の端末の情報の取得に最大 5 分かかるので、`-timeout 30m` を付けます。
 
    ```bash
    AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_DESTRUCTIVE=CLEAR_PASSCODE \
@@ -140,6 +141,9 @@ AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル> \
    ```
 
 3. 改めて許可を取ってから、同じ形で `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` を 1 回送る（`preserveDataPlan` と `disallowProximitySetup` は true で送ります）。
+   送る前に詳細の `lastEnrollment` を読み、送信の後は 30 秒ごとに実行と端末の状態（詳細、詳細が 404 なら一覧の件数）を読んで、
+   変わったときだけ経過時間つきで記録します。再登録（詳細が読めて `lastEnrollment` が送信前の値から変わる）か、40 分で終えます。
+   全体で最大 1 時間かかるので、`-timeout 70m` を付けます。
 
 - 4 つの環境変数は、上のように実行のコマンドの前にだけ付けます。`export` や設定ファイルに残さないでください。
   IMEI は消去しても変わらないので、消去して再登録した端末にも、確認 3 は一致します。
@@ -148,9 +152,13 @@ AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル> \
 
 **消去の後**
 
-- 人が端末の設定アシスタントを進めます（テストは待ちません）。
-- ✅ demo 2026-12-15: `ERASE_DEVICE` の実行は、端末が消去されて再び管理下に入った後も `pending=1`（端末ごとの `status` は `PENDING`）のままでした。テストは 10 分の観察を期限切れで終えます。これは想定どおりで、失敗ではありません。
+- 人が端末の設定アシスタントを進めます。
+- Apple Business の画面で、端末が「承認待ち」になっていないかを見ます。承認待ちのあいだ、詳細は 404 のままです。承認すると、30 秒以内に詳細が戻りました。
+  ✅ demo 2026-12-15: 1 回目の消去の後は承認待ちになり、2 回目はなりませんでした。
+- ✅ demo 2026-12-15: `ERASE_DEVICE` の実行は、端末が消去されて再び管理下に入った後も `pending=1`（端末ごとの `status` は `PENDING`）のままでした。
+  詳細は受け付けから 1 秒以内に 404 になり、再登録（約 4 分・約 8 分半）の後に戻りました。記録が 40 分の期限で終わっても、失敗ではありません。
 - 再登録したかは、手順 1 と同じコマンドで確かめます（一覧に戻ったか、`lastEnrollment` が変わったか）。
+  推移を待って記録するときは、`AXM_LIVETEST_DESTRUCTIVE_WATCH=30m` を付け、`-timeout` をそれより 10 分長くします（詳細が読めたら終えます）。
   ✅ demo 2026-12-15: 消去の直後から、一覧（シリアルで絞り込み）には端末が残り、詳細だけが 404 になりました。
 - もう一度試すときは、パスコードを設定し直します。
 

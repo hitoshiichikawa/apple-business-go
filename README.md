@@ -212,12 +212,17 @@ if final != nil { // the last state, even when err is ctx.Err()
   non-empty serial numbers; `ENABLE_LOST_MODE` needs `Message` or `PhoneNumber`).
 - The POST is retried only on 429. On a 5xx or network error the command may still have
   been accepted, and the API cannot list executions: check the device with
-  `MdmDeviceDetails` (`LostModeStatus`, `DeviceEraseStatus`, ...) before sending again.
+  `MdmDeviceDetails` (`LostModeStatus`, `LastEnrollment`, ...) before sending again.
 - `PollMdmCommandExecution` stops when `StatusSummary.Pending` reaches 0 or the execution
   reports an `Error`. When ctx ends it returns the last state it got with `ctx.Err()`.
-  An offline device keeps `Pending` above 0, so always set a deadline. In a real tenant
-  an erased device never reported a response (`ERASE_DEVICE` stayed `PENDING` even after
-  the device enrolled again): check the device instead of waiting.
+  An offline device keeps `Pending` above 0, so always set a deadline.
+- In a real tenant an erased device never reported a response (`ERASE_DEVICE` stayed
+  `PENDING` for 40 minutes, also after the device enrolled again), so check the device
+  instead of waiting. `MdmDeviceDetails` returned 404 within a second of the erase being
+  accepted, and returned the device again after it enrolled again, with a newer
+  `LastEnrollment`. `DeviceEraseStatus` stayed `NOT_ERASED`. Enrolling again needs
+  someone to go through Setup Assistant, and Apple Business may hold the device for an
+  administrator to approve before the details return.
 - Several details are not documented by Apple (for example the possible
   `PerDeviceStatus.Status` values and how rejected devices are counted); see
   [`docs/apple-business-api-reference.md`](./docs/apple-business-api-reference.md) §3.7.

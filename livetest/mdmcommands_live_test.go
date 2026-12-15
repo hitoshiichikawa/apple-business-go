@@ -31,6 +31,7 @@ const (
 	envDestructive       = "AXM_LIVETEST_DESTRUCTIVE"        // 4 段目: CLEAR_PASSCODE か ERASE_DEVICE
 	envDestructiveSerial = "AXM_LIVETEST_DESTRUCTIVE_SERIAL" // 4 段目: 対象端末のシリアル
 	envDestructiveIMEI   = "AXM_LIVETEST_DESTRUCTIVE_IMEI"   // 4 段目: 対象端末の IMEI（端末の画面から書き写す）
+	envDestructiveWatch  = "AXM_LIVETEST_DESTRUCTIVE_WATCH"  // 4 段目の読み取り: 端末の状態の推移を記録する時間（例 30m）
 )
 
 const (
@@ -45,9 +46,15 @@ const (
 	lostModeWait = 5 * time.Minute
 	// deviceReadWait は 4 段目で端末の情報を読む（送信前の確認・送信後の記録）上限。429 の待ちを見込む。
 	deviceReadWait = 5 * time.Minute
-	// clearPasscodeWait / eraseWait は 4 段目で端末の応答を記録し続ける上限（記録のみ）。
+	// clearPasscodeWait は 4 段目の CLEAR_PASSCODE で端末の応答を記録し続ける上限（記録のみ）。
 	clearPasscodeWait = 5 * time.Minute
-	eraseWait         = 10 * time.Minute
+	// eraseWatchWait は、ERASE_DEVICE の送信から再登録（詳細が読めて lastEnrollment が変わる）までを記録する上限
+	// （記録のみ）。✅ demo 2026-12-15: 消去の実行は PENDING のまま変わらず、詳細は 26 分後も 404 だった。
+	eraseWatchWait = 40 * time.Minute
+	// eraseWatchInterval は、端末の状態の推移を記録する取得の間隔。1 回に最大 3 件読むので、observeInterval より長くする。
+	eraseWatchInterval = 30 * time.Second
+	// maxWatch は、読み取りだけで推移を記録する時間（AXM_LIVETEST_DESTRUCTIVE_WATCH）の上限。
+	maxWatch = 2 * time.Hour
 	// imeiDigits は IMEI の桁数。
 	imeiDigits = 15
 )
@@ -621,6 +628,129 @@ loop:
 	logMdmExecution(t, "final state", last)
 }
 
+// deviceStateLine は、推移の記録に使う端末の状態を 1 行にする。IMEI は含めない（Req 8.20）。
+// 詳細が 404 のときは、一覧（シリアルで絞り込み）の件数を添える（✅ demo 2026-12-15: 消去の後、詳細だけが 404 になった）。
+func deviceStateLine(d *devices.MdmDeviceDetail, detailErr error, listCount int, listErr error) string {
+	var ae *applebusiness.APIError
+	switch {
+	case detailErr == nil && d != nil:
+		a := d.Attributes
+		return fmt.Sprintf("details deviceEraseStatus=%s deviceLockStatus=%s lostModeStatus=%s lastEnrollment=%s lastCheckInDateTime=%s osVersion=%s",
+			a.DeviceEraseStatus, a.DeviceLockStatus, a.LostModeStatus, a.LastEnrollment, a.LastCheckInDateTime, a.OSVersion)
+	case applebusiness.IsNotFound(detailErr) && listErr != nil:
+		return "details=404 list=error"
+	case applebusiness.IsNotFound(detailErr):
+		return fmt.Sprintf("details=404 list=%d", listCount)
+	case errors.As(detailErr, &ae):
+		if len(ae.Errors) > 0 && ae.Errors[0].Code != "" {
+			return fmt.Sprintf("details error: status=%d code=%s", ae.StatusCode, ae.Errors[0].Code)
+		}
+		return fmt.Sprintf("details error: status=%d", ae.StatusCode)
+	default:
+		return fmt.Sprintf("details error: %v", detailErr)
+	}
+}
+
+// reenrolled は、詳細が読めて、lastEnrollment が送信前の値（before）から変わったかを返す。
+func reenrolled(before string, d *devices.MdmDeviceDetail) bool {
+	return before != "" && d != nil && d.Attributes.LastEnrollment != "" && d.Attributes.LastEnrollment != before
+}
+
+// parseWatchDuration は AXM_LIVETEST_DESTRUCTIVE_WATCH の値を読む。空なら 0（記録しない）。
+// 単位の無い値・0 以下・maxWatch を超える値はエラー。
+func parseWatchDuration(v string) (time.Duration, error) {
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q: %w", envDestructiveWatch, v, err)
+	}
+	if d <= 0 || d > maxWatch {
+		return 0, fmt.Errorf("%s=%q: want a duration in (0, %v]", envDestructiveWatch, v, maxWatch)
+	}
+	return d, nil
+}
+
+// readStateLine は、実行（execID が空でなければ）と端末の状態を 1 回読み、1 行にする。詳細が読めればそれも返す。
+func readStateLine(ctx context.Context, svc *devices.Service, serial, execID string) (string, *devices.MdmDeviceDetail) {
+	var parts []string
+	if execID != "" {
+		exec, err := svc.GetMdmCommandExecution(ctx, execID)
+		if err != nil {
+			parts = append(parts, fmt.Sprintf("execution error: %v", err))
+		} else {
+			a := exec.Attributes
+			line := "execution " + summaryString(a.StatusSummary)
+			for _, d := range a.PerDeviceStatus {
+				line += fmt.Sprintf(" status=%s respondedAtDateTime=%s", d.Status, d.RespondedAtDateTime)
+			}
+			if a.Error != "" {
+				line += fmt.Sprintf(" error=%q", a.Error)
+			}
+			parts = append(parts, line)
+		}
+	}
+	d, derr := svc.MdmDeviceDetails(ctx, serial)
+	n, lerr := 0, error(nil)
+	if applebusiness.IsNotFound(derr) {
+		var list []devices.MdmDevice
+		list, lerr = svc.ListMdmDevicesFiltered(ctx, devices.MdmDeviceFilter{SerialNumbers: []string{serial}}, nil)
+		n = len(list)
+	}
+	parts = append(parts, deviceStateLine(d, derr, n, lerr))
+	if derr != nil {
+		d = nil
+	}
+	return strings.Join(parts, " | "), d
+}
+
+// readLastEnrollment は、送信前の詳細の lastEnrollment を読む。読めなければ送らずに失敗させる
+// （送信の直前の確認でも詳細を読むので、ここで読めない端末には送らない）。
+func readLastEnrollment(ctx context.Context, t *testing.T, svc *devices.Service, serial string) string {
+	t.Helper()
+	cctx, cancel := context.WithTimeout(ctx, deviceReadWait)
+	defer cancel()
+	d, err := svc.MdmDeviceDetails(cctx, serial)
+	if err != nil {
+		t.Fatalf("not sending: MdmDeviceDetails(%s): %v", serial, err)
+	}
+	t.Logf("before: lastEnrollment=%s", d.Attributes.LastEnrollment)
+	return d.Attributes.LastEnrollment
+}
+
+// watchDeviceState は、interval ごとに実行と端末の状態を読み、変わったときだけ経過時間つきで記録する（記録のみ）。
+// done が true を返すか、timeout が来たら終える。
+func watchDeviceState(t *testing.T, svc *devices.Service, serial, execID string, interval, timeout time.Duration, done func(*devices.MdmDeviceDetail) bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	start, prev := time.Now(), ""
+	for {
+		line, d := readStateLine(ctx, svc, serial, execID)
+		if ctx.Err() != nil {
+			t.Logf("+%v stopped watching after %v (record only)", time.Since(start).Round(time.Second), timeout)
+			return
+		}
+		if line != prev {
+			t.Logf("+%v %s", time.Since(start).Round(time.Second), line)
+			prev = line
+		}
+		if done(d) {
+			t.Logf("+%v the watch ended: the condition was met", time.Since(start).Round(time.Second))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Logf("+%v stopped watching after %v (record only)", time.Since(start).Round(time.Second), timeout)
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 // TestMdmCommand_Destructive は、使い捨ての iPhone 1 台に CLEAR_PASSCODE か ERASE_DEVICE を 1 回だけ送る（Req 8）。
 // 応答・statusSummary の推移・端末ごとの状態・前後の端末の情報は記録だけで、成否を判定しない。
 // 受け付けられたか不明なときは、再送せずに失敗させる（Req 8.18）。後始末は無い（取り消す操作が無い）。
@@ -632,17 +762,22 @@ func TestMdmCommand_Destructive(t *testing.T) {
 	svc := devices.New(mustClient(t))
 
 	in := devices.ExecuteMdmCommandInput{CommandType: kind, SerialNumbers: []string{serial}}
-	wait := clearPasscodeWait
 	if kind == devices.MdmCommandEraseDevice {
 		// 既定値が文書化されていないので両方を明示する（Req 8.12）。
 		preserveDataPlan, disallowProximitySetup := true, true
 		in.Params = &devices.MdmCommandParams{PreserveDataPlan: &preserveDataPlan, DisallowProximitySetup: &disallowProximitySetup}
-		wait = eraseWait
 	}
 
-	// 送信の直前の確認（checkDestructiveTarget）は deviceReadWait で打ち切るので、送信には少なくとも lostModeWait が残る。
-	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait+lostModeWait)
+	// 送信前の lastEnrollment の読み取りと送信の直前の確認（checkDestructiveTarget）は、それぞれ deviceReadWait で
+	// 打ち切るので、送信には少なくとも lostModeWait が残る。
+	ctx, cancel := context.WithTimeout(context.Background(), 2*deviceReadWait+lostModeWait)
 	defer cancel()
+	// 再登録の判定に使う送信前の lastEnrollment は、送る前に読む。送信の後に初めて読めた値を使うと、
+	// 詳細がすぐに 404 になった場合に再登録の後の値になり、判定が成り立たない（✅ demo 2026-12-15 の 2 回目）。
+	enrollmentBefore := ""
+	if kind == devices.MdmCommandEraseDevice {
+		enrollmentBefore = readLastEnrollment(ctx, t, svc, serial)
+	}
 	exec, err := sendLiveCommand(ctx, t, svc, in) // 送信の直前に checkDestructiveTarget を通る
 	logResult(t, kind, err)
 	logMdmExecution(t, kind+" response", exec)
@@ -653,8 +788,15 @@ func TestMdmCommand_Destructive(t *testing.T) {
 	case sendUnknown:
 		t.Errorf("whether %s was accepted is unknown. Do not send it again: first check the device with TestMdmCommand_DestructiveFollowUp", kind)
 	}
-	if exec != nil && exec.ID != "" {
-		observeExecution(t, svc, exec.ID, observeInterval, wait)
+	switch {
+	case exec == nil || exec.ID == "":
+	case kind == devices.MdmCommandEraseDevice:
+		// 消去の実行は応答済みにならない（✅ demo 2026-12-15）。端末の状態の推移を、再登録まで記録する（#76）。
+		watchDeviceState(t, svc, serial, exec.ID, eraseWatchInterval, eraseWatchWait, func(d *devices.MdmDeviceDetail) bool {
+			return reenrolled(enrollmentBefore, d)
+		})
+	default:
+		observeExecution(t, svc, exec.ID, observeInterval, clearPasscodeWait)
 	}
 
 	// 送信後の端末の情報（記録のみ）。消去の後は、人が設定アシスタントを進めるまで待たない。
@@ -675,9 +817,17 @@ func TestMdmCommand_DestructiveFollowUp(t *testing.T) {
 	svc := devices.New(mustClient(t))
 	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait)
 	defer cancel()
+	watch, err := parseWatchDuration(os.Getenv(envDestructiveWatch))
+	if err != nil {
+		t.Fatal(err)
+	}
 	st := fetchMdmDeviceState(ctx, svc, serial)
 	st.log(t, "follow-up", os.Getenv(envDestructiveIMEI))
 	logDetailsNotFound(t, st)
+	if watch > 0 {
+		// 読み取りだけで推移を記録する。詳細が読めたら終える（消去の後、詳細が戻る時点を確かめるため。#76）。
+		watchDeviceState(t, svc, serial, "", eraseWatchInterval, watch, func(d *devices.MdmDeviceDetail) bool { return d != nil })
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -764,6 +914,101 @@ func TestMatchIMEI(t *testing.T) {
 			}
 			if matched != c.wantMatch {
 				t.Errorf("matched = %v, want %v", matched, c.wantMatch)
+			}
+		})
+	}
+}
+
+func TestDeviceStateLine(t *testing.T) {
+	detail := &devices.MdmDeviceDetail{Attributes: devices.MdmDeviceDetailAttributes{
+		DeviceEraseStatus: "NOT_ERASED", DeviceLockStatus: "UNLOCKED", LostModeStatus: "DISABLED",
+		LastEnrollment: "2026-10-04T10:20:17Z", LastCheckInDateTime: "2026-12-15T09:55:21Z", OSVersion: "26.6.1",
+		IMEI: []string{"000000000000001"},
+	}}
+	notFound := &applebusiness.APIError{StatusCode: 404, Errors: []applebusiness.ErrorObject{{Code: "NOT_FOUND"}}}
+	cases := map[string]struct {
+		d         *devices.MdmDeviceDetail
+		detailErr error
+		listCount int
+		listErr   error
+		want      string
+	}{
+		"詳細が読めたとき状態の項目を並べる": {detail, nil, 0, nil,
+			"details deviceEraseStatus=NOT_ERASED deviceLockStatus=UNLOCKED lostModeStatus=DISABLED lastEnrollment=2026-10-04T10:20:17Z lastCheckInDateTime=2026-12-15T09:55:21Z osVersion=26.6.1"},
+		"詳細が 404 のとき一覧の件数を添える": {nil, notFound, 1, nil, "details=404 list=1"},
+		"詳細が 404 で一覧も読めないとき":   {nil, notFound, 0, errors.New("boom"), "details=404 list=error"},
+		"詳細がほかのエラーのときエラーを書く":   {nil, &applebusiness.APIError{StatusCode: 403}, 0, nil, "details error: status=403"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			got := deviceStateLine(c.d, c.detailErr, c.listCount, c.listErr)
+			// Assert
+			if got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestDeviceStateLine_OmitsIMEI(t *testing.T) {
+	// Arrange (8.20)
+	const imei = "000000000000001"
+	d := &devices.MdmDeviceDetail{Attributes: devices.MdmDeviceDetailAttributes{IMEI: []string{imei}}}
+	// Act
+	got := deviceStateLine(d, nil, 0, nil)
+	// Assert
+	if strings.Contains(got, imei) {
+		t.Errorf("line %q contains the IMEI", got)
+	}
+}
+
+func TestReenrolled(t *testing.T) {
+	const before = "2026-10-04T10:20:17Z"
+	withEnrollment := func(v string) *devices.MdmDeviceDetail {
+		return &devices.MdmDeviceDetail{Attributes: devices.MdmDeviceDetailAttributes{LastEnrollment: v}}
+	}
+	cases := map[string]struct {
+		before string
+		d      *devices.MdmDeviceDetail
+		want   bool
+	}{
+		"lastEnrollment が変わったとき true":    {before, withEnrollment("2026-12-15T10:30:00Z"), true},
+		"lastEnrollment が同じとき false":     {before, withEnrollment(before), false},
+		"詳細が無い（404）とき false":             {before, nil, false},
+		"新しい lastEnrollment が空のとき false": {before, withEnrollment(""), false},
+		"送信前の値が分からないとき false":            {"", withEnrollment("2026-12-15T10:30:00Z"), false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act / Assert
+			if got := reenrolled(c.before, c.d); got != c.want {
+				t.Errorf("reenrolled = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestParseWatchDuration(t *testing.T) {
+	cases := map[string]struct {
+		in      string
+		want    time.Duration
+		wantErr bool
+	}{
+		"空のとき 0（記録しない）": {"", 0, false},
+		"30m のとき 30 分":  {"30m", 30 * time.Minute, false},
+		"単位が無いときエラー":    {"30", 0, true},
+		"0 以下のときエラー":    {"0s", 0, true},
+		"上限を超えるときエラー":   {"3h", 0, true},
+		"解釈できない値のときエラー": {"soon", 0, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			got, err := parseWatchDuration(c.in)
+			// Assert
+			if (err != nil) != c.wantErr || got != c.want {
+				t.Errorf("parseWatchDuration(%q) = %v, %v; want %v, wantErr %v", c.in, got, err, c.want, c.wantErr)
 			}
 		})
 	}

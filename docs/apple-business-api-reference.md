@@ -233,7 +233,13 @@ scope=<business.api | school.api>
 
 - `CLEAR_PASSCODE`: `devicesAccepted` = 1 で受け付けられ、端末は約 7 秒で `ACKNOWLEDGED` を返した（`errorChain` なし）。端末の画面でパスコードが外れたことを確認した。この端末では、組み込みのデバイス管理サービスがアンロックトークンを預かっていたとみられる（❓ 預かりの有無を API で確かめる手段は無い）。送信の前後で、端末の詳細の値（`deviceLockStatus` は `UNLOCKED`）は変わらなかった。パスコードの有無を示す属性は無い。
 - `ERASE_DEVICE`（`preserveDataPlan` / `disallowProximitySetup` は true）: `devicesAccepted` = 1 で受け付けられ、端末は消去された。初期設定の後、端末は再び管理下に入った（画面で確認）。ところが**実行の状態は、再登録の後も `pending=1` のまま**で、端末ごとの `status` は `PENDING`、`respondedAtDateTime` は null だった。そのため `PollMdmCommandExecution` は ctx の期限まで終わらない。消去の確認は、実行の状態ではなく端末の状態で行う。
-- 消去の後: `/v1/mdmDevices`（シリアルで絞り込み）には端末が残ったが、`/v1/mdmDevices/{id}/details` は 404 になった（消去から 12 分後、再登録の後も 404）。アクティベーションロックは消去の前後とも `NONE`。
+- 消去の後（#76 で 2 回目の消去も記録。詳細は [impl-notes](./specs/68-api-2-9-mdm-commands/impl-notes.md) の 8.3）:
+  - `/v1/mdmDevices/{id}/details` は、受け付けから 1 秒以内に 404 になった。端末が再登録すると、詳細は再び読め、`lastEnrollment` は再登録の時刻（送信前より新しい）になった。再登録までは、端末で初期設定を進めて約 4 分・約 8 分半。
+  - 1 回目の消去の後、端末は Apple Business の画面で「承認待ち」になり、管理者が承認するまで詳細は 404 のままだった（承認から 30 秒以内に戻った）。2 回目は承認待ちにならなかった（理由は ❓）。
+  - 📄 Apple Business のユーザガイド「[組み込みのデバイス管理の登録方法](https://support.apple.com/ja-jp/guide/business/axma9a72e8a5/web)」（自動デバイス登録の節）: デバイスサブスクリプションのあるデバイスは、管理を始める前に手動の承認が要る。ブループリントの確認時に自動の承認を選べるが、対象は新しく追加され、かつ過去に Apple Business で承認・管理されたことのないデバイスだけ。消去して再登録した端末については書かれていない。
+  - 📄 API には承認待ちを示す属性が無い（DocC の詳細の `isUserApprovedMdm` は、ユーザーが承認した MDM 登録かを示す別の属性）。承認待ちは、詳細の 404 としてしか見えない。
+  - `deviceEraseStatus` は消去の前後とも `NOT_ERASED` で、`ERASED` は見えなかった（消去の途中は詳細が 404）。実行の状態は 40 分たっても `PENDING` のまま。**消去が終わったことは API では判定できない**。分かるのは、受け付けられた（詳細が 404）ことと、再登録した（`lastEnrollment` が新しい）こと。
+  - `/v1/mdmDevices`（シリアルで絞り込み）は、1 回目の後は再登録（承認待ち）の後も 1 件、2 回目は送信から約 31 秒で 0 件だった。アクティベーションロックは消去の前後とも `NONE`。
 - 取得（GET）の応答の `devicesAccepted` / `devicesRejected` / `error` は null だった（SDK は 0 と空文字列として読む）。`perDeviceStatus[]` に、DocC に無い `rejectionReason`（null）があった（❓ 型と意味。SDK はデコードしない）。
 
 **再送**: SDK は実行の POST を 429 でだけ再送する（コアの方針）。5xx・ネットワークエラーでは、受け付けられた可能性があるので再送しない。実行の一覧 API は無いので、応答を受け取れなかった実行は ID で追えない。送り直す前に、`/v1/mdmDevices/{id}/details` で端末の状態を確かめる。
@@ -249,7 +255,7 @@ scope=<business.api | school.api>
 7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、409 / 422 か。✅ demo 2026-12-15: 組織に無いシリアル 1 件では、成功の応答で `devicesAccepted` = 0・`devicesRejected` = 1、実行 ID は空。ほかの理由で拒否されたときは ❓）
 8. エラー 12078 が現れる場所（実行の応答か、端末ごとの `errorChain` か）
 9. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか（✅ demo 2026-12-15: iPhone 1 台で `CLEAR_PASSCODE` が成功した。ほかの端末・登録の経路でも預かっているかは ❓）
-10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか（既定値は ❓ のまま。✅ demo 2026-12-15: 消去後、一覧には残り、詳細は 404。詳細がいつ戻るかは ❓）
+10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか（既定値は ❓ のまま。✅ demo 2026-12-15: 詳細は受け付けから再登録まで 404 で、承認待ちのときは承認まで 404。一覧は 0 件になったときと残ったときがあった）
 11. 端末で変えた端末名が `deviceName` に反映されるか（✅ demo: 2026-12-12 は変更後のチェックインから約 18 分の時点で、詳細にも一覧にも出ていなかった。2026-12-15 には詳細の `deviceName` に出ていた。一覧の `deviceName` は機種名のまま。反映までの時間は ❓）
 12. 組織のアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか（未観測: 消去した端末のロックは `NONE` だった）
 13. 紛失モードでない端末へ `DISABLE_LOST_MODE` を送ったときの応答と挙動
