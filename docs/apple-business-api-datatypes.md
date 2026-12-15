@@ -5,9 +5,9 @@
 
 カテゴリ件数（📄 API 2.6 時点、2026-10-08 確認。2026-10-14 に全 310 ページを再取得して SDK のフィールド・列挙・エンドポイントと機械照合し、差分なしを確認）: Objects and Data Types 71 / Type Aliases 25 / Dictionaries 107（監査イベント機構 103 ＋ `ActivationLockStatus` / `ActivityTypeMetadata` / `MdmServerCreateRequest` / `MdmServerUpdateRequest`）。
 
-カテゴリ件数（📄 API 2.9 時点、2026-12-09 確認）: Objects and Data Types 93 / Type Aliases 29 / Dictionaries 113。DocC のエンドポイント 67 件（パス 43 種）を SDK の文字列リテラルと機械照合し、SDK に無いのは `POST /v1/mdmCommandExecutions` / `GET /v1/mdmCommandExecutions/{id}`（デバイス管理コマンド）だけだった。2.9 ではフィールド・列挙の全件照合は行っておらず、mdmDevices 系（一覧・詳細・絞り込み・`InstalledApp`・`Platform`・`ProductFamily`）だけを個別の JSON で確定した。
+カテゴリ件数（📄 API 2.9 時点、2026-12-09 確認）: Objects and Data Types 93 / Type Aliases 29 / Dictionaries 113。DocC のエンドポイント 67 件（パス 43 種）を SDK の文字列リテラルと機械照合し、SDK に無いのは `POST /v1/mdmCommandExecutions` / `GET /v1/mdmCommandExecutions/{id}`（デバイス管理コマンド）だけだった（その後 #68 で対応）。2.9 ではフィールド・列挙の全件照合は行っておらず、mdmDevices 系（一覧・詳細・絞り込み・`InstalledApp`・`Platform`・`ProductFamily`）だけを個別の JSON で確定した。
 
-> **API 2.9 の差分**（📄 changelog 2026-12-08）: デバイス管理コマンドの実行（`mdmCommandExecutions`、SDK 未対応）、`GET /v1/mdmDevices` の絞り込み、mdmDevices の一覧・詳細の新属性（`storageFreeCapacity` / `storageTotalCapacity` は非推奨化）。
+> **API 2.9 の差分**（📄 changelog 2026-12-08）: デバイス管理コマンドの実行（`mdmCommandExecutions`。SDK は `devices.ExecuteMdmCommand` ほか）、`GET /v1/mdmDevices` の絞り込み、mdmDevices の一覧・詳細の新属性（`storageFreeCapacity` / `storageTotalCapacity` は非推奨化）。
 
 > **API 2.5 / 2.6 の差分**: 📄 API changelog（developer.apple.com、2026-11-06 確認）では、**2.5（ASM API 1.7、2026-09-15）** で Activation Lock ステータス取得（`ActivationLockStatus` / `ActivationLockType`）、**2.6（2026-09-24）** で監査イベントの拡充（`AuditEventType` 33→50 種、`AuditEventIdpVendorName` / `AuditEventIdpProtocol` 新設、`AuditEventCategory` / `AuditEventSubjectType` に値追加）。Apple Business リリースノートでの掲載日はそれぞれ 2026-09-16 / 2026-09-23。DocC の「Introduced in 2.6」注記は既存型にも付くため版の判定には使えず、上記の版は changelog に基づく（以前は 2.5 / 2.6 の切り分けを ❓未確認としていた）。
 
@@ -31,7 +31,7 @@
 | `ConfigurationPlatform` | `PLATFORM_MACOS`, `PLATFORM_IOS`, `PLATFORM_TVOS`, `PLATFORM_VISIONOS` |
 | `Platform`（API 2.9+） | `PLATFORM_MACOS`, `PLATFORM_IOS`, `PLATFORM_TVOS`, `PLATFORM_VISIONOS`（`filter[platform]` の値。SDK は `devices.Platform*`。✅ `MdmDeviceDetail.platform` の値はこれではなくモデル識別子だった） |
 | `ProductFamily`（API 2.9+） | `PRODUCT_FAMILY_UNKNOWN`, `PRODUCT_FAMILY_IPAD`, `PRODUCT_FAMILY_IPOD`, `PRODUCT_FAMILY_IPHONE`, `PRODUCT_FAMILY_APPLE_TV`, `PRODUCT_FAMILY_MAC`, `PRODUCT_FAMILY_WATCH`, `PRODUCT_FAMILY_VISION`（mdmDevices の `productFamily` と `filter[productFamily]`。SDK は `devices.MdmDeviceProductFamily*`） |
-| `MdmCommandType`（API 2.9+） | `DEVICE_LOCK`, `ERASE_DEVICE`, `CLEAR_PASSCODE`, `SET_RECOVERY_LOCK`, `ROTATE_FILE_VAULT_KEY`, `SET_FIRMWARE_PASSWORD`, `ENABLE_LOST_MODE`, `DISABLE_LOST_MODE`, `PLAY_LOST_MODE_SOUND`（デバイス管理コマンドの実行 `POST /v1/mdmCommandExecutions`。SDK は未対応） |
+| `MdmCommandType`（API 2.9+） | `DEVICE_LOCK`, `ERASE_DEVICE`, `CLEAR_PASSCODE`, `SET_RECOVERY_LOCK`, `ROTATE_FILE_VAULT_KEY`, `SET_FIRMWARE_PASSWORD`, `ENABLE_LOST_MODE`, `DISABLE_LOST_MODE`, `PLAY_LOST_MODE_SOUND`（デバイス管理コマンドの実行 `POST /v1/mdmCommandExecutions`。SDK は定数 `devices.MdmCommand*`。各値の対象・前提は [reference.md](./apple-business-api-reference.md) §3.7） |
 | `DeviceEraseStatus` | `NOT_ERASED`, `ERASED` |
 | `DeviceLockStatus` | `LOCKED`, `UNLOCKED` |
 | `LostModeStatus` | `ENABLED`, `DISABLED` |
@@ -176,6 +176,14 @@
 ### WebhookEvent.Attributes（API 2.8）
 > 📄 `eventType`(WebhookEventType), `payload`(string＝送った通知本文の JSON 文字列), `isPingEvent`(boolean), `createdDateTime`(date-time)。配信一覧の `include=event` で `included` に入る。SDK は `webhooks.Event`。
 
+### MdmCommandExecution.Attributes（`/v1/mdmCommandExecutions`、API 2.9）
+> 📄 **API 2.9（2026-12-08）で追加**。`commandType`(MdmCommandType), `channel`(string), `devicesAccepted`(integer), `devicesRejected`(integer), `error`(string), `createdDateTime`(date-time), `statusSummary`(MdmCommandStatusSummary), `perDeviceStatus`([MdmPerDeviceStatus])。いずれも必須の印と説明が無い。実行（POST）の応答の例は `commandType` / `channel` / `devicesAccepted` / `devicesRejected`、取得（GET）の応答の例は `commandType` / `channel` / `createdDateTime` / `statusSummary` / `perDeviceStatus`。`fields[mdmCommandExecutions]` で絞れる（`commandParam` は無い）。SDK は `devices.MdmCommandExecution`（`StatusSummary` は無い場合に nil）。
+- `MdmCommandStatusSummary`: `total`!, `pending`!（まだ応答していない端末の数）, `acknowledged`!, `error`!（すべて integer）。SDK は `devices.MdmCommandStatusSummary`。
+- `MdmPerDeviceStatus`: `serialNumber`!(string), `status`!(string。値の一覧なし。例は `Acknowledged` / `Error`), `respondedAtDateTime`(date-time), `errorChain`([MdmErrorChainItem]。失敗したとき)。SDK は `devices.MdmPerDeviceStatus` と定数 `MdmCommandDeviceStatusAcknowledged` / `MdmCommandDeviceStatusError`。
+- `MdmErrorChainItem`: `localizedDescription`!(string), `errorCode`!(integer。例 12064), `errorDomain`!(string。例 `MCMDMErrorDomain`)。SDK は `devices.MdmErrorChainItem`。
+- 作成の本文 `MdmCommandExecutionCreateRequest`: `data.type`!(`mdmCommandExecutions`), `data.attributes`!{`commandType`!, `channel`!(string), `targets`!([MdmCommandTarget]。`serialNumber`! だけ、最大 100), `commandParam`(MdmCommandParams)}。SDK は `devices.ExecuteMdmCommandInput`（シリアルの配列で受け取り、`channel` の既定は `DEVICE`）。
+- `MdmCommandParams`: `message` / `phoneNumber`（`DEVICE_LOCK`・`ENABLE_LOST_MODE`。`ENABLE_LOST_MODE` はどちらか必須）、`footnote`（`ENABLE_LOST_MODE`）、`newPassword` / `currentPassword`（`SET_RECOVERY_LOCK`・`SET_FIRMWARE_PASSWORD`）、`password`（`SET_FIRMWARE_PASSWORD`）、`preserveDataPlan` / `disallowProximitySetup`（boolean、`ERASE_DEVICE`。既定値の記述なし）、`keyType`（`ROTATE_FILE_VAULT_KEY`。値の一覧なし）。すべて任意。パスワードは応答で返らない。SDK は `devices.MdmCommandParams`（真偽値は false を明示できる `*bool`）。
+
 ### 補助オブジェクト
 - `UserPhoneNumber`: `phoneNumber`(string), `type`(UserPhoneNumberType)
 - `UserRoleOuMapping`: `roleName`(string), `ouId`(string)
@@ -187,9 +195,9 @@
 ### リソースオブジェクト
 `OrgDevice` / `MdmDevice` / `MdmDeviceDetail` / `MdmServer` / `OrgDeviceActivity` / `AppleCareCoverage` /
 `ActivationLockStatus`（API 2.5） / `User` / `UserGroup` / `OrganizationalUnit`（API 2.2） / `App` / `Package` / `Blueprint` / `Configuration` /
-`Webhook` / `WebhookDelivery` / `WebhookEvent` / `WebhookPing`（API 2.8） / `MdmCommandExecution`（API 2.9、SDK 未対応）
+`Webhook` / `WebhookDelivery` / `WebhookEvent` / `WebhookPing`（API 2.8） / `MdmCommandExecution`（API 2.9）
 各 `{ type!, id!, attributes, links(ResourceLinks), relationships? }`。
-- API 2.9 のその他のオブジェクト: `InstalledApp`（`MdmDeviceDetail.installedApps` の要素。SDK は `devices.InstalledApp`）、コマンド実行用の `MdmCommandExecutionCreateRequest` / `MdmCommandParams` / `MdmCommandTarget` / `MdmPerDeviceStatus` / `MdmCommandStatusSummary` / `MdmErrorChainItem` / `MdmCommandExecutionResponse`（SDK 未対応）
+- API 2.9 のその他のオブジェクト: `InstalledApp`（`MdmDeviceDetail.installedApps` の要素。SDK は `devices.InstalledApp`）、コマンド実行用の `MdmCommandExecutionCreateRequest` / `MdmCommandParams` / `MdmCommandTarget` / `MdmPerDeviceStatus` / `MdmCommandStatusSummary` / `MdmErrorChainItem` / `MdmCommandExecutionResponse`（SDK は `devices` の同名の型と `ExecuteMdmCommandInput`）
 
 ### リクエストボディ
 | 型 | 用途 |
@@ -199,6 +207,7 @@
 | `Blueprint{Apps,Configurations,Packages,OrgDevices,Users,UserGroups}LinkagesRequest` | リレーション割り当て（`{data:[{type,id}]}`） |
 | `ConfigurationCreateRequest` / `ConfigurationUpdateRequest` | Configuration 作成 / 更新 |
 | `WebhookCreateRequest` / `WebhookUpdateRequest` / `WebhookDeliveryCreateRequest` / `WebhookPingCreateRequest` | Webhook 作成 / 更新、再配信（`relationships.template` に過去の配信）、ping（`relationships.webhook`）（API 2.8） |
+| `MdmCommandExecutionCreateRequest` | デバイス管理コマンドの実行（`targets` / `commandType` / `channel` が必須、`commandParam` は任意）（API 2.9） |
 
 ### レスポンスラッパー（JSON:API 定型）
 - 単体: `<Resource>Response` = `{ data(Resource!), links(DocumentLinks!) }`（MdmServer 系は `included([OrgDevice])` を含む）
@@ -305,6 +314,7 @@ attributes = AuditEventCommonAttributes（共通）+ eventData<Event>（イベ�
 | Type Aliases（列挙） | 文字列定数で定義（例 `configurations.TypeCustomSetting`）。本書を一次情報とする。 |
 | リソース属性 | 各パッケージの `Attributes` 構造体。`OrgDevice`/`User` 等の未充足フィールドは本書から補完可能。 |
 | `CustomSettingsValues.configurationProfile` | DocC 表記は `byte`(Base64) だが**実機は生 .mobileconfig XML 文字列**を要求（Base64 不可、`PayloadContent` は非空必須）。`string` に生 XML を格納。 |
+| デバイス管理コマンド（API 2.9） | `devices.ExecuteMdmCommand`（送信前に DocC の制約を検証し、違反は `ErrInvalidMdmCommand`）/ `GetMdmCommandExecution` / `PollMdmCommandExecution`（`pending == 0` か `error` が空でないまで待つ）。種別は `MdmCommand*` 定数。 |
 | Audit Events | `auditevents.Attributes`（共通エンベロープ型付き）＋ `EventData`（生JSON）。`Payload(&v)` で個別型へ。`DeviceAssignedToServer` 等の型を同梱。 |
 
 > 本書のフィールドは Apple 公式 DocC（`applebusinessapi`）の取得結果に基づく。値の最終確認は公式ページで。

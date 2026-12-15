@@ -24,7 +24,7 @@ authentication, reading devices / users / MDM servers and more, and **assigning 
 ```
 apple-business-go/
 ├── applebusiness/   Core (shared foundation): Client, Config, Credentials, OAuth2/JWT, transport, pagination, errors
-├── devices/         Device management: orgDevices, mdmServers, mdmDevices, orgDeviceActivities, appleCareCoverage, activationLockStatus
+├── devices/         Device management: orgDevices, mdmServers, mdmDevices, mdmCommandExecutions, orgDeviceActivities, appleCareCoverage, activationLockStatus
 ├── blueprints/      Blueprint management: CRUD + assignment (apps/configurations/devices/users/groups)
 ├── configurations/  Configuration management: CRUD (CUSTOM_SETTING profiles)
 ├── apps/            Apps / packages (read-only): apps, packages
@@ -174,6 +174,48 @@ for _, app := range detail.Attributes.InstalledApps {
 
 `storageFreeCapacity` / `storageTotalCapacity` (gigabytes) are deprecated by Apple in API 2.9;
 use `AvailableDeviceCapacityInBytes` / `DeviceCapacityInBytes`.
+
+## Quickstart (device management commands, API 2.9+)
+
+Send a command to devices enrolled in Apple's built-in device management service,
+then wait until every targeted device has responded.
+
+> [!CAUTION]
+> Commands act on real devices, and some cannot be undone: `MdmCommandEraseDevice`
+> erases all content and settings, and `MdmCommandClearPasscode` removes the passcode.
+> Restrict who can send commands in your application and keep an audit log.
+
+```go
+exec, err := svc.ExecuteMdmCommand(ctx, devices.ExecuteMdmCommandInput{
+    CommandType:   devices.MdmCommandEnableLostMode,
+    SerialNumbers: []string{serialNumber}, // 1 to 100
+    Params:        &devices.MdmCommandParams{Message: "Please return this device", PhoneNumber: "1-800-555-0199"},
+})
+if err != nil {
+    return err // errors.Is(err, devices.ErrInvalidMdmCommand): rejected before sending
+}
+
+ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // devices respond only after they check in
+defer cancel()
+final, err := svc.PollMdmCommandExecution(ctx, exec.ID, 0) // 0 = every 10 seconds
+if final != nil { // the last state, even when err is ctx.Err()
+    for _, d := range final.Attributes.PerDeviceStatus {
+        fmt.Println(d.SerialNumber, d.Status) // e.g. devices.MdmCommandDeviceStatusAcknowledged
+    }
+}
+```
+
+- Before sending, the input is checked against the constraints Apple documents (1 to 100
+  non-empty serial numbers; `ENABLE_LOST_MODE` needs `Message` or `PhoneNumber`).
+- The POST is retried only on 429. On a 5xx or network error the command may still have
+  been accepted, and the API cannot list executions: check the device with
+  `MdmDeviceDetails` (`LostModeStatus`, `DeviceEraseStatus`, ...) before sending again.
+- `PollMdmCommandExecution` stops when `StatusSummary.Pending` reaches 0 or the execution
+  reports an `Error`. When ctx ends it returns the last state it got with `ctx.Err()`.
+  An offline device keeps `Pending` above 0, so always set a deadline.
+- Several details are not documented by Apple (for example the possible
+  `PerDeviceStatus.Status` values and how rejected devices are counted); see
+  [`docs/apple-business-api-reference.md`](./docs/apple-business-api-reference.md) §3.7.
 
 ## Quickstart (webhooks, API 2.8+)
 
@@ -371,6 +413,7 @@ if applebusiness.IsRateLimited(err) && errors.As(err, &apiErr) {
 | `devices` | `ListMdmServers` / `GetMdmServer` / `CreateMdmServer` / `UpdateMdmServer` / `DeleteMdmServer` / `MdmServerDevices` | `/v1/mdmServers(/{id})`, `/v1/mdmServers/{id}/relationships/devices` (CRUD: API 2.1+) |
 | `devices` | `ListMdmDevices` / `MdmDeviceDetails` | `/v1/mdmDevices`, `/v1/mdmDevices/{id}/details` |
 | `devices` | `ListMdmDevicesFiltered` (`MdmDeviceFilter`) / `MdmDeviceDetailsWithInstalledApps` | `/v1/mdmDevices` with `filter[...]`, `/v1/mdmDevices/{id}/details` with `installedApps` (API 2.9+) |
+| `devices` | `ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution` | `/v1/mdmCommandExecutions(/{id})` (device management commands: API 2.9+) |
 | `devices` | `Assign` / `Unassign` / `GetActivity` / `PollActivity` | `/v1/orgDeviceActivities(/{id})` |
 | `devices` | `AssignWithMdmMigrationDeadline` / `UpdateMdmMigrationDeadline` / `CancelMdmMigration` | `/v1/orgDeviceActivities` (MDM migration: API 2.3+) |
 | `devices` | `ReleaseDevices` | `/v1/orgDeviceActivities` (release: API 2.4+) |
