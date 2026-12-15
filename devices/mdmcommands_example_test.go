@@ -3,6 +3,7 @@ package devices_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
@@ -34,7 +35,8 @@ func ExampleService_ExecuteMdmCommand() {
 		return // nothing to wait for
 	}
 
-	// A device responds only after it checks in, so always set a deadline.
+	// An online device responds within seconds, but an offline one does not
+	// respond until it connects, so always set a deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	exec, err = svc.PollMdmCommandExecution(ctx, exec.ID, 0)
@@ -42,7 +44,7 @@ func ExampleService_ExecuteMdmCommand() {
 		return
 	}
 	for _, d := range exec.Attributes.PerDeviceStatus {
-		if d.Status == devices.MdmCommandDeviceStatusAcknowledged {
+		if strings.EqualFold(d.Status, devices.MdmCommandDeviceStatusAcknowledged) {
 			fmt.Println(d.SerialNumber, "is in Lost Mode")
 			continue
 		}

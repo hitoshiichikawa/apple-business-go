@@ -186,7 +186,7 @@ func serials(n int) []string {
 // 定数（Req 1.8 / 3.8）
 
 func TestMdmCommandConstants_MatchDocC(t *testing.T) {
-	// Arrange: DocC（MdmCommandType / MdmCommandExecutionCreateRequest の例 / 取得の例）に書かれた値。
+	// Arrange: DocC（MdmCommandType / MdmCommandExecutionCreateRequest の例）に書かれた値。
 	cases := map[string]struct{ got, want string }{
 		"DEVICE_LOCK":           {MdmCommandDeviceLock, "DEVICE_LOCK"},
 		"ERASE_DEVICE":          {MdmCommandEraseDevice, "ERASE_DEVICE"},
@@ -198,8 +198,6 @@ func TestMdmCommandConstants_MatchDocC(t *testing.T) {
 		"DISABLE_LOST_MODE":     {MdmCommandDisableLostMode, "DISABLE_LOST_MODE"},
 		"PLAY_LOST_MODE_SOUND":  {MdmCommandPlayLostModeSound, "PLAY_LOST_MODE_SOUND"},
 		"channel DEVICE":        {MdmCommandChannelDevice, "DEVICE"},
-		"status Acknowledged":   {MdmCommandDeviceStatusAcknowledged, "Acknowledged"},
-		"status Error":          {MdmCommandDeviceStatusError, "Error"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -211,6 +209,24 @@ func TestMdmCommandConstants_MatchDocC(t *testing.T) {
 	}
 	if MaxMdmCommandTargets != 100 {
 		t.Errorf("MaxMdmCommandTargets = %d, want 100", MaxMdmCommandTargets)
+	}
+}
+
+func TestMdmCommandDeviceStatus_MatchesObservedValues(t *testing.T) {
+	// Arrange: 実際の応答の値（✅ demo 2026-12-15: 紛失モードの 3 コマンドとも perDeviceStatus[].status が
+	// "ACKNOWLEDGED"）。DocC の取得の例は "Acknowledged" / "Error" だが、実際の応答と大文字小文字が異なる。
+	// ERROR は未観測で、ACKNOWLEDGED と同じ表記と仮定している（❓）。
+	cases := map[string]struct{ got, want string }{
+		"Acknowledged": {MdmCommandDeviceStatusAcknowledged, "ACKNOWLEDGED"},
+		"Error":        {MdmCommandDeviceStatusError, "ERROR"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act / Assert
+			if c.got != c.want {
+				t.Errorf("got %q, want %q", c.got, c.want)
+			}
+		})
 	}
 }
 
@@ -554,13 +570,35 @@ func TestGetMdmCommandExecution_DecodesDocCResponse(t *testing.T) {
 		CreatedDateTime: "2026-09-15T14:30:00Z",
 		StatusSummary:   &MdmCommandStatusSummary{Total: 2, Pending: 0, Acknowledged: 1, Error: 1},
 		PerDeviceStatus: []MdmPerDeviceStatus{
-			{SerialNumber: "DNQG1234ABCD", Status: MdmCommandDeviceStatusAcknowledged, RespondedAtDateTime: "2026-09-15T14:31:12Z"},
-			{SerialNumber: "FVFX5678EFGH", Status: MdmCommandDeviceStatusError, RespondedAtDateTime: "2026-09-15T14:31:45Z",
+			// DocC の例の表記のまま（実際の応答の表記は TestGetMdmCommandExecution_DecodesObservedResponse）。
+			{SerialNumber: "DNQG1234ABCD", Status: "Acknowledged", RespondedAtDateTime: "2026-09-15T14:31:12Z"},
+			{SerialNumber: "FVFX5678EFGH", Status: "Error", RespondedAtDateTime: "2026-09-15T14:31:45Z",
 				ErrorChain: []MdmErrorChainItem{{LocalizedDescription: "The device is not supervised.", ErrorCode: 12064, ErrorDomain: "MCMDMErrorDomain"}}},
 		},
 	}
 	if exec.ID != "A3C7E49F18DB4B2FA6D8E91C53720BDE" || !reflect.DeepEqual(exec.Attributes, want) {
 		t.Errorf("got  %+v\nwant %+v", exec.Attributes, want)
+	}
+}
+
+func TestGetMdmCommandExecution_DecodesObservedResponse(t *testing.T) {
+	// Arrange: 実際の応答の形（✅ demo 2026-12-15 の ENABLE_LOST_MODE。ID とシリアルは架空の値に置き換えた）。
+	// ID は小文字の UUID、channel は小文字、受付数・拒否数は 0、status はすべて大文字。
+	const id = "3f2b8c1e-7d4a-4c6b-9e2f-1a5d8b7c6e40"
+	_, svc := newFakeAPI(t, http.StatusOK, `{"data":{"type":"mdmCommandExecutions","id":"`+id+`","attributes":{
+		"commandType":"ENABLE_LOST_MODE","channel":"device","devicesAccepted":0,"devicesRejected":0,
+		"createdDateTime":"2026-12-15T09:43:01.63Z",
+		"statusSummary":{"total":1,"pending":0,"acknowledged":1,"error":0},
+		"perDeviceStatus":[{"serialNumber":"SN000","status":"ACKNOWLEDGED","respondedAtDateTime":"2026-12-15T09:43:03.428Z"}]}}}`)
+	// Act
+	exec, err := svc.GetMdmCommandExecution(context.Background(), id)
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := exec.Attributes.PerDeviceStatus
+	if exec.ID != id || len(ds) != 1 || ds[0].Status != MdmCommandDeviceStatusAcknowledged {
+		t.Errorf("got id %q, perDeviceStatus %+v; want status %q", exec.ID, ds, MdmCommandDeviceStatusAcknowledged)
 	}
 }
 

@@ -194,13 +194,16 @@ exec, err := svc.ExecuteMdmCommand(ctx, devices.ExecuteMdmCommandInput{
 if err != nil {
     return err // errors.Is(err, devices.ErrInvalidMdmCommand): rejected before sending
 }
+if exec.Attributes.DevicesAccepted == 0 { // every target rejected: the ID is empty, nothing to wait for
+    return fmt.Errorf("no device accepted the command (rejected: %d)", exec.Attributes.DevicesRejected)
+}
 
-ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // devices respond only after they check in
+ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // an offline device does not respond until it connects
 defer cancel()
 final, err := svc.PollMdmCommandExecution(ctx, exec.ID, 0) // 0 = every 10 seconds
 if final != nil { // the last state, even when err is ctx.Err()
     for _, d := range final.Attributes.PerDeviceStatus {
-        fmt.Println(d.SerialNumber, d.Status) // e.g. devices.MdmCommandDeviceStatusAcknowledged
+        fmt.Println(d.SerialNumber, d.Status) // e.g. "ACKNOWLEDGED"; compare with strings.EqualFold
     }
 }
 ```
