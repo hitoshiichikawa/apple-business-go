@@ -198,8 +198,10 @@ func waitMdmCommand(t *testing.T, svc *devices.Service, label, id string) *devic
 
 func TestMdmCommandExecution_BogusID_IsNotFound(t *testing.T) {
 	c := mustClient(t)
-	// 実行 ID と同じ形（32 桁の 16 進数の大文字）の、存在しない ID。
-	_, err := devices.New(c).GetMdmCommandExecution(ctxFor(t), strings.ToUpper(randHex(16)))
+	// 実行 ID と同じ形（✅ demo 2026-12-15: 小文字の UUID）の、存在しない ID。
+	h := randHex(16)
+	bogus := h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+	_, err := devices.New(c).GetMdmCommandExecution(ctxFor(t), bogus)
 	if applebusiness.IsForbidden(err) {
 		t.Skipf("GetMdmCommandExecution: 403 (permission) — %v", err)
 	}
