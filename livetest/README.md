@@ -66,11 +66,12 @@ go test -tags livetest ./livetest -v
 
 - 端末は、監視下で、最近チェックインしたものを選びます。チェックインしていない端末は応答せず、待機が期限（各段階 5 分）で切れます。
   監視下でない端末と、既に紛失モードの端末では、何も送らずに Skip します。
-- 各段階で最大 5 分待つので、`-timeout 30m` を付けます。
+- 各段階で、送信（429 の再送を含む）と端末の応答の待ちに、それぞれ最大 5 分かかります。後始末にも最大 5 分かかるので、
+  `-timeout 45m` を付けます（超えると後始末が動きません）。
 
 ```bash
 AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_SERIAL=<シリアル> \
-  go test -tags livetest ./livetest -run 'TestMdmCommand_LostModeCycle$' -timeout 30m -v
+  go test -tags livetest ./livetest -run 'TestMdmCommand_LostModeCycle$' -timeout 45m -v
 ```
 
 - 解除の後始末は、有効化を送る前に登録されます。解除を確認できないままテストが終わると、後始末が解除を送ります。
@@ -130,11 +131,12 @@ AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_LOST_MODE_RECOVER=<シリアル> \
    ```
 
 2. `CLEAR_PASSCODE` を 1 回送り、端末でパスコードが外れたかを目で見て記録する。
+   送信前の確認と送信に最大 10 分、応答の記録に最大 10 分（`ERASE_DEVICE`。`CLEAR_PASSCODE` は 5 分）、送信後の端末の情報の取得に最大 5 分かかるので、`-timeout 30m` を付けます。
 
    ```bash
    AXM_LIVETEST_MDM_COMMANDS=1 AXM_LIVETEST_DESTRUCTIVE=CLEAR_PASSCODE \
      AXM_LIVETEST_DESTRUCTIVE_SERIAL=<シリアル> AXM_LIVETEST_DESTRUCTIVE_IMEI='<IMEI>' \
-     go test -tags livetest ./livetest -run 'TestMdmCommand_Destructive$' -timeout 20m -v
+     go test -tags livetest ./livetest -run 'TestMdmCommand_Destructive$' -timeout 30m -v
    ```
 
 3. 改めて許可を取ってから、同じ形で `AXM_LIVETEST_DESTRUCTIVE=ERASE_DEVICE` を 1 回送る（`preserveDataPlan` と `disallowProximitySetup` は true で送ります）。

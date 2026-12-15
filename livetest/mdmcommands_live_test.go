@@ -40,7 +40,8 @@ const (
 	unknownSerialWait = 2 * time.Minute
 	// observeInterval は記録のための取得の間隔。demo の 429（Retry-After: 60）を避けるため長めにする。
 	observeInterval = 15 * time.Second
-	// lostModeWait は、3 段目の各段階・後始末・復旧で、送信と全端末の応答を待つ上限。
+	// lostModeWait は、2・3 段目の 1 回の送信（429 の再送を含む）の上限と、3 段目の各段階で全端末の応答を待つ上限。
+	// 後始末と復旧では、送信と応答の待ちを合わせた上限。送信は前の段階の期限を引き継がない（sendWithOwnDeadline）。
 	lostModeWait = 5 * time.Minute
 	// deviceReadWait は 4 段目で端末の情報を読む（送信前の確認・送信後の記録）上限。429 の待ちを見込む。
 	deviceReadWait = 5 * time.Minute
@@ -136,6 +137,15 @@ func sendLiveCommand(ctx context.Context, t *testing.T, svc *devices.Service, in
 	return svc.ExecuteMdmCommand(ctx, in)
 }
 
+// sendWithOwnDeadline は、送信の直前に新しい期限（lostModeWait）を作って sendLiveCommand を呼ぶ。
+// 前の段階の待機で期限を使い切ったまま送ると、送信が期限切れで「不明」になり、正常な実行が失敗と出るため。
+func sendWithOwnDeadline(t *testing.T, svc *devices.Service, in devices.ExecuteMdmCommandInput) (*devices.MdmCommandExecution, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), lostModeWait)
+	defer cancel()
+	return sendLiveCommand(ctx, t, svc, in)
+}
+
 // ---------------------------------------------------------------------------
 // 記録
 
@@ -204,11 +214,9 @@ func TestMdmCommandExecution_BogusID_IsNotFound(t *testing.T) {
 func TestMdmCommand_UnknownSerial(t *testing.T) {
 	requireMdmCommands(t)
 	svc := devices.New(mustClient(t))
-	ctx, cancel := context.WithTimeout(context.Background(), lostModeWait+unknownSerialWait)
-	defer cancel()
 
 	// 送る前に、組織に無いシリアルであることを確かめる（✅ #66: mdmDevices の ID はシリアル）。
-	_, err := svc.MdmDeviceDetails(ctx, unknownSerial)
+	_, err := svc.MdmDeviceDetails(ctxFor(t), unknownSerial)
 	switch {
 	case applebusiness.IsForbidden(err):
 		t.Skipf("MdmDeviceDetails: 403 (permission) — %v", err)
@@ -216,7 +224,7 @@ func TestMdmCommand_UnknownSerial(t *testing.T) {
 		t.Fatalf("MdmDeviceDetails(%s) = %v, want 404; not sending", unknownSerial, err)
 	}
 
-	exec, err := sendLiveCommand(ctx, t, svc, devices.ExecuteMdmCommandInput{
+	exec, err := sendWithOwnDeadline(t, svc, devices.ExecuteMdmCommandInput{
 		CommandType: devices.MdmCommandPlayLostModeSound, SerialNumbers: []string{unknownSerial},
 	})
 	logResult(t, "PLAY_LOST_MODE_SOUND to "+unknownSerial, err)
@@ -224,11 +232,12 @@ func TestMdmCommand_UnknownSerial(t *testing.T) {
 	if err != nil || exec == nil || exec.ID == "" {
 		return
 	}
-	got, err := svc.GetMdmCommandExecution(ctx, exec.ID)
+	got, err := svc.GetMdmCommandExecution(ctxFor(t), exec.ID)
 	logResult(t, "GetMdmCommandExecution", err)
 	logMdmExecution(t, "first get", got)
 
-	wctx, wcancel := context.WithTimeout(ctx, unknownSerialWait)
+	// 待機は、前の取得の期限を引き継がずに unknownSerialWait だけ行う（下の記録が「2 分間」を意味するように）。
+	wctx, wcancel := context.WithTimeout(context.Background(), unknownSerialWait)
 	defer wcancel()
 	last, err := svc.PollMdmCommandExecution(wctx, exec.ID, observeInterval)
 	logResult(t, "PollMdmCommandExecution", err)
@@ -267,11 +276,9 @@ func TestMdmCommand_LostModeCycle(t *testing.T) {
 	enable, disabled := sendUnknown, false
 	t.Cleanup(func() { cleanupLostMode(t, svc, serial, enable, disabled) })
 
-	ctx, cancel := context.WithTimeout(context.Background(), lostModeWait)
-	defer cancel()
-
+	// 3〜5 の送信は、それぞれ送信の直前に新しい期限を作る（前の段階の待ちで期限を使い切らないため）。
 	// 3. 有効化。受け付けられなければ再送せずに失敗させる。
-	exec, err := sendLiveCommand(ctx, t, svc, devices.ExecuteMdmCommandInput{
+	exec, err := sendWithOwnDeadline(t, svc, devices.ExecuteMdmCommandInput{
 		CommandType: devices.MdmCommandEnableLostMode, SerialNumbers: []string{serial},
 		Params: &devices.MdmCommandParams{Message: lostModeMessage},
 	})
@@ -286,7 +293,7 @@ func TestMdmCommand_LostModeCycle(t *testing.T) {
 	}
 
 	// 4. 音（記録のみ）。
-	exec, err = sendLiveCommand(ctx, t, svc, devices.ExecuteMdmCommandInput{
+	exec, err = sendWithOwnDeadline(t, svc, devices.ExecuteMdmCommandInput{
 		CommandType: devices.MdmCommandPlayLostModeSound, SerialNumbers: []string{serial},
 	})
 	logResult(t, "PLAY_LOST_MODE_SOUND", err)
@@ -296,7 +303,7 @@ func TestMdmCommand_LostModeCycle(t *testing.T) {
 	}
 
 	// 5. 解除。確認できなければ後始末がもう一度送る。
-	exec, err = sendLiveCommand(ctx, t, svc, devices.ExecuteMdmCommandInput{
+	exec, err = sendWithOwnDeadline(t, svc, devices.ExecuteMdmCommandInput{
 		CommandType: devices.MdmCommandDisableLostMode, SerialNumbers: []string{serial},
 	})
 	logResult(t, "DISABLE_LOST_MODE", err)
@@ -614,6 +621,7 @@ func TestMdmCommand_Destructive(t *testing.T) {
 		wait = eraseWait
 	}
 
+	// 送信の直前の確認（checkDestructiveTarget）は deviceReadWait で打ち切るので、送信には少なくとも lostModeWait が残る。
 	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait+lostModeWait)
 	defer cancel()
 	exec, err := sendLiveCommand(ctx, t, svc, in) // 送信の直前に checkDestructiveTarget を通る
