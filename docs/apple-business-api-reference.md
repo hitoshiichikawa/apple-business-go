@@ -195,6 +195,50 @@ scope=<business.api | school.api>
 
 ✅ 実テナント（2026-11-06、`livetest` の `TestWebhook_Lifecycle`）: 作成 → 取得 → 更新 → ping → 配信一覧（`include=event`）→ 再配信 → 削除（削除後の取得は 404）。名前解決できない URL への ping の配信は `FAILED` で、`errorMessage` に Apple の送信プロキシのエラーが入り、`response` は無い。ping の ID は、配信が指すイベントの ID と同じだった。再配信は `PENDING`・`redelivery=true` の新しい配信として返る。監査イベントは `WEBHOOK_CREATED` / `WEBHOOK_UPDATED` / `WEBHOOK_DELETED`（カテゴリ `WEBHOOK_ACTIVITY`、`subjectType=WEBHOOK`、`subjectId`＝Webhook の ID）が記録された。
 
+### 3.7 デバイス管理コマンド（📄 API 2.9、2026-12-08 追加）
+| メソッド | パス | 用途 |
+|---|---|---|
+| POST | `/v1/mdmCommandExecutions` | Apple の組み込みデバイス管理サービスに登録された端末へ、コマンドを実行する（201）。**書き込み系で、実際の端末に作用する**。本文は `MdmCommandExecutionCreateRequest`。`targets`（`{serialNumber}` の配列、最大 100）・`commandType`・`channel` が必須、`commandParam` は任意。応答は実行 ID と `devicesAccepted` / `devicesRejected`。エラーは 400 / 401 / 403 / 409 / 422 / 429 |
+| GET | `/v1/mdmCommandExecutions/{id}` | 実行の状態（200）。DocC は「送った実行の状態をポーリングする」用途と書く。`statusSummary`（`total` / `pending` / `acknowledged` / `error`）と端末ごとの `perDeviceStatus`。エラーは 400 / 401 / 403 / 404 / 429。`fields[mdmCommandExecutions]` に `commandParam` は無い（パスワードは返らない） |
+
+📄 `commandType`（`MdmCommandType`）と対象・前提:
+
+| `commandType` | `commandParam` | 対象・前提（DocC） |
+|---|---|---|
+| `DEVICE_LOCK` | `message` / `phoneNumber` | Mac または Apple Vision Pro をロック。BYOD 不可、ロック保留中・ロック済みは不可 |
+| `ERASE_DEVICE` | `preserveDataPlan` / `disallowProximitySetup` | 全コンテンツと設定を消去（**取り消せない**）。BYOD 不可、消去保留中は不可。2 つの真偽値の既定値は記述なし |
+| `CLEAR_PASSCODE` | なし | 監視下の iPhone / iPad のパスコードを外す。パスコードとエスクロー済みのアンロックトークンが必要。紛失モード中は不可。BYOD 不可 |
+| `SET_RECOVERY_LOCK` | `newPassword` / `currentPassword` | Apple シリコンの Mac のリカバリロックのパスワードを設定・変更 |
+| `ROTATE_FILE_VAULT_KEY` | `keyType` | Mac の FileVault 復旧キーをローテーション（`keyType` の値は記述なし） |
+| `SET_FIRMWARE_PASSWORD` | `newPassword` / `currentPassword` / `password` | Intel の Mac のファームウェアパスワードを設定・変更 |
+| `ENABLE_LOST_MODE` | `message` / `phoneNumber`（どちらか必須）/ `footnote` | 監視下の iPhone / iPad を紛失モードにする。BYOD 不可 |
+| `DISABLE_LOST_MODE` | なし | iPhone / iPad の紛失モードを解除。BYOD 不可 |
+| `PLAY_LOST_MODE_SOUND` | なし | 紛失モード中の iPhone / iPad で音を鳴らす。BYOD 不可 |
+
+📄 紛失モード中の端末は、解除されるまで他のコマンドをエラー 12078 で拒否する。
+
+**待機の終了条件**: 実行リソースには、アクティビティの `status` に当たる「実行全体の状態」が無い。📄 `pending` は「まだ応答していない端末の数」なので、SDK の `PollMdmCommandExecution` は `statusSummary.pending == 0` で終える。`statusSummary` が無い応答では待ち続ける。❓ 実行全体の `error`（DocC に説明なし）が空でなければ、そこで終える。端末はチェックインするまで応答しないため、呼び出し側は ctx に期限を付ける。
+
+**再送**: SDK は実行の POST を 429 でだけ再送する（コアの方針）。5xx・ネットワークエラーでは、受け付けられた可能性があるので再送しない。実行の一覧 API は無いので、応答を受け取れなかった実行は ID で追えない。送り直す前に、`/v1/mdmDevices/{id}/details` で端末の状態を確かめる。
+
+❓ DocC で確定しなかった点（SDK の扱いは [設計](./specs/68-api-2-9-mdm-commands/design.md) の「DocC で確定しなかった点の扱い」）:
+
+1. `channel` の値の一覧（DocC の例は `DEVICE` だけ。SDK は未指定なら `DEVICE` を送る）
+2. 実行全体の `error` の意味
+3. 拒否された端末・オフラインの端末が `total` / `pending` に数えられるか（数えられると `pending` は 0 にならない）
+4. `perDeviceStatus[].status` の値の一覧（例は `Acknowledged` / `Error` だけ。他の列挙と違い先頭だけ大文字）
+5. `keyType` の値、`SET_FIRMWARE_PASSWORD` での `password` と `newPassword` の使い分け
+6. `DEVICE_LOCK`（Mac）の解除用 PIN の扱い（`commandParam` に PIN が無い）
+7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、409 / 422 か）
+8. エラー 12078 が現れる場所（実行の応答か、端末ごとの `errorChain` か）
+9. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか
+10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか
+11. 端末で変えた端末名が `deviceName` に反映されるか（✅ demo 2026-12-12: 変更後のチェックインから約 18 分の時点では、詳細にも一覧にも出ていなかった。もっと遅れて反映される可能性は ❓）
+12. 組織のアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
+13. 紛失モードでない端末へ `DISABLE_LOST_MODE` を送ったときの応答と挙動
+
+SDK は `devices.ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution`（#68）。実機での確認は未実施（`livetest` の手順は [livetest/README.md](../livetest/README.md) の「デバイス管理コマンド」）。
+
 ---
 
 ## 4. 主要エンティティのフィールド定義
