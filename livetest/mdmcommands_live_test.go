@@ -705,6 +705,20 @@ func readStateLine(ctx context.Context, svc *devices.Service, serial, execID str
 	return strings.Join(parts, " | "), d
 }
 
+// readLastEnrollment は、送信前の詳細の lastEnrollment を読む。読めなければ送らずに失敗させる
+// （送信の直前の確認でも詳細を読むので、ここで読めない端末には送らない）。
+func readLastEnrollment(ctx context.Context, t *testing.T, svc *devices.Service, serial string) string {
+	t.Helper()
+	cctx, cancel := context.WithTimeout(ctx, deviceReadWait)
+	defer cancel()
+	d, err := svc.MdmDeviceDetails(cctx, serial)
+	if err != nil {
+		t.Fatalf("not sending: MdmDeviceDetails(%s): %v", serial, err)
+	}
+	t.Logf("before: lastEnrollment=%s", d.Attributes.LastEnrollment)
+	return d.Attributes.LastEnrollment
+}
+
 // watchDeviceState は、interval ごとに実行と端末の状態を読み、変わったときだけ経過時間つきで記録する（記録のみ）。
 // done が true を返すか、timeout が来たら終える。
 func watchDeviceState(t *testing.T, svc *devices.Service, serial, execID string, interval, timeout time.Duration, done func(*devices.MdmDeviceDetail) bool) {
@@ -754,9 +768,16 @@ func TestMdmCommand_Destructive(t *testing.T) {
 		in.Params = &devices.MdmCommandParams{PreserveDataPlan: &preserveDataPlan, DisallowProximitySetup: &disallowProximitySetup}
 	}
 
-	// 送信の直前の確認（checkDestructiveTarget）は deviceReadWait で打ち切るので、送信には少なくとも lostModeWait が残る。
-	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait+lostModeWait)
+	// 送信前の lastEnrollment の読み取りと送信の直前の確認（checkDestructiveTarget）は、それぞれ deviceReadWait で
+	// 打ち切るので、送信には少なくとも lostModeWait が残る。
+	ctx, cancel := context.WithTimeout(context.Background(), 2*deviceReadWait+lostModeWait)
 	defer cancel()
+	// 再登録の判定に使う送信前の lastEnrollment は、送る前に読む。送信の後に初めて読めた値を使うと、
+	// 詳細がすぐに 404 になった場合に再登録の後の値になり、判定が成り立たない（✅ demo 2026-12-15 の 2 回目）。
+	enrollmentBefore := ""
+	if kind == devices.MdmCommandEraseDevice {
+		enrollmentBefore = readLastEnrollment(ctx, t, svc, serial)
+	}
 	exec, err := sendLiveCommand(ctx, t, svc, in) // 送信の直前に checkDestructiveTarget を通る
 	logResult(t, kind, err)
 	logMdmExecution(t, kind+" response", exec)
@@ -771,14 +792,8 @@ func TestMdmCommand_Destructive(t *testing.T) {
 	case exec == nil || exec.ID == "":
 	case kind == devices.MdmCommandEraseDevice:
 		// 消去の実行は応答済みにならない（✅ demo 2026-12-15）。端末の状態の推移を、再登録まで記録する（#76）。
-		// 送信前の lastEnrollment は、最初に詳細が読めたときの値とする（送信の直後で、端末はまだ消去されていない）。
-		before := ""
 		watchDeviceState(t, svc, serial, exec.ID, eraseWatchInterval, eraseWatchWait, func(d *devices.MdmDeviceDetail) bool {
-			if d != nil && before == "" {
-				before = d.Attributes.LastEnrollment
-				return false
-			}
-			return reenrolled(before, d)
+			return reenrolled(enrollmentBefore, d)
 		})
 	default:
 		observeExecution(t, svc, exec.ID, observeInterval, clearPasscodeWait)
