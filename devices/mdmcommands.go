@@ -81,16 +81,21 @@ const (
 
 // MdmCommandChannelDevice is the device channel. It is the only channel value
 // shown in Apple's documentation, and ExecuteMdmCommand sends it when
-// ExecuteMdmCommandInput.Channel is empty.
+// ExecuteMdmCommandInput.Channel is empty. In a real tenant the response to
+// ExecuteMdmCommand echoed "DEVICE", while GetMdmCommandExecution returned
+// "device" in lower case; compare Channel with strings.EqualFold.
 const MdmCommandChannelDevice = "DEVICE"
 
-// Per-device command status values that appear in Apple's documentation
-// examples (MdmPerDeviceStatus.Status). Apple does not list the possible
-// values, so others may appear. Unlike other enumerations, only the first
-// letter is upper case.
+// Per-device command status values (MdmPerDeviceStatus.Status). Apple does not
+// list the possible values, so others may appear; compare with
+// strings.EqualFold.
+//
+// Apple's documentation example shows "Acknowledged" and "Error", but a real
+// tenant returned "ACKNOWLEDGED" for devices that acknowledged a command.
+// "ERROR" has not been observed and assumes the same upper-case form.
 const (
-	MdmCommandDeviceStatusAcknowledged = "Acknowledged"
-	MdmCommandDeviceStatusError        = "Error"
+	MdmCommandDeviceStatusAcknowledged = "ACKNOWLEDGED"
+	MdmCommandDeviceStatusError        = "ERROR"
 )
 
 // ExecuteMdmCommandInput is the input of ExecuteMdmCommand.
@@ -152,14 +157,16 @@ type MdmCommandExecutionAttributes struct {
 	Channel     string `json:"channel,omitempty"`
 	// DevicesAccepted and DevicesRejected are in the response to
 	// ExecuteMdmCommand. Apple's example of GetMdmCommandExecution omits them,
-	// so they can be zero there.
+	// and a real tenant returned zero there.
 	DevicesAccepted int `json:"devicesAccepted,omitempty"`
 	DevicesRejected int `json:"devicesRejected,omitempty"`
 	// Error is undocumented. PollMdmCommandExecution stops when it is non-empty.
 	Error           string `json:"error,omitempty"`
 	CreatedDateTime string `json:"createdDateTime,omitempty"`
 	// StatusSummary is nil when the response has no statusSummary, which is
-	// distinct from a summary whose counts are all zero.
+	// distinct from a summary whose counts are all zero. In a real tenant the
+	// response to ExecuteMdmCommand had neither StatusSummary nor
+	// CreatedDateTime; get the execution for them.
 	StatusSummary   *MdmCommandStatusSummary `json:"statusSummary,omitempty"`
 	PerDeviceStatus []MdmPerDeviceStatus     `json:"perDeviceStatus,omitempty"`
 }
@@ -176,7 +183,9 @@ type MdmCommandStatusSummary struct {
 type MdmPerDeviceStatus struct {
 	SerialNumber string `json:"serialNumber,omitempty"`
 	// Status is a per-device status such as MdmCommandDeviceStatusAcknowledged
-	// or MdmCommandDeviceStatusError. Apple does not list the possible values.
+	// or MdmCommandDeviceStatusError. Apple does not list the possible values,
+	// and its example differs in case from real responses; compare with
+	// strings.EqualFold.
 	Status              string `json:"status,omitempty"`
 	RespondedAtDateTime string `json:"respondedAtDateTime,omitempty"`
 	// ErrorChain describes the failure if the command failed on the device.
@@ -241,6 +250,11 @@ type mdmCommandTarget struct {
 // the execution: its ID, DevicesAccepted and DevicesRejected. Wait for the
 // devices' responses with PollMdmCommandExecution.
 //
+// When every target is rejected (for example, a serial number that is not in
+// the organization), a real tenant answered with a success response that had
+// DevicesAccepted 0, DevicesRejected 1 and an empty ID, not an error. Check
+// DevicesAccepted, or that the ID is not empty, before waiting.
+//
 // The command acts on real devices, and some commands cannot be undone:
 // MdmCommandEraseDevice erases all content and settings. Restrict who can call
 // this in your application and keep an audit log.
@@ -282,9 +296,10 @@ func (s *Service) GetMdmCommandExecution(ctx context.Context, id string) (*MdmCo
 }
 
 // mdmCommandPollDefaultInterval is the interval PollMdmCommandExecution uses
-// when interval <= 0. It is longer than PollActivity's 3 seconds: devices
-// respond only after they check in, and a real tenant answered about 13
-// consecutive reads with 429 (Retry-After: 60). A var so tests can shorten it.
+// when interval <= 0. It is longer than PollActivity's 3 seconds: an offline
+// device does not respond until it connects, and a real tenant answered about
+// 13 consecutive reads with 429 (Retry-After: 60). A var so tests can shorten
+// it.
 var mdmCommandPollDefaultInterval = 10 * time.Second
 
 // mdmCommandExecutionDone reports whether waiting can stop: the execution has
@@ -305,9 +320,11 @@ func mdmCommandExecutionDone(a MdmCommandExecutionAttributes) bool {
 // Check PerDeviceStatus for each device's result: a device that responded may
 // have reported an error.
 //
-// Give ctx a deadline. A device responds only after it checks in, so an
-// offline or powered-off device can keep Pending above zero indefinitely; if
-// DevicesAccepted was 0, waiting does not make progress either. When ctx ends,
+// Give ctx a deadline. In a real tenant an online iPhone responded about two
+// seconds after each command was sent, but an offline or powered-off device
+// does not respond until it connects and can keep Pending above zero
+// indefinitely. If DevicesAccepted was 0 the ID is empty and there is nothing
+// to wait for. When ctx ends,
 // the last execution state obtained (nil if none) is returned with ctx.Err().
 // When a get fails for another reason, the last state is returned with that
 // error.
