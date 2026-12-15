@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/hitoshiichikawa/apple-business-go/applebusiness"
 	"github.com/hitoshiichikawa/apple-business-go/devices"
@@ -26,6 +27,10 @@ const (
 	envMdmCommands     = "AXM_LIVETEST_MDM_COMMANDS"      // 1 で送信を許可する（全段に共通）
 	envLostModeSerial  = "AXM_LIVETEST_LOST_MODE_SERIAL"  // 3 段目: 紛失モードを試す端末
 	envLostModeRecover = "AXM_LIVETEST_LOST_MODE_RECOVER" // 3 段目の復旧: 解除だけを送る端末
+
+	envDestructive       = "AXM_LIVETEST_DESTRUCTIVE"        // 4 段目: CLEAR_PASSCODE か ERASE_DEVICE
+	envDestructiveSerial = "AXM_LIVETEST_DESTRUCTIVE_SERIAL" // 4 段目: 対象端末のシリアル
+	envDestructiveIMEI   = "AXM_LIVETEST_DESTRUCTIVE_IMEI"   // 4 段目: 対象端末の IMEI（端末の画面から書き写す）
 )
 
 const (
@@ -37,6 +42,13 @@ const (
 	observeInterval = 15 * time.Second
 	// lostModeWait は、3 段目の各段階・後始末・復旧で、送信と全端末の応答を待つ上限。
 	lostModeWait = 5 * time.Minute
+	// deviceReadWait は 4 段目で端末の情報を読む（送信前の確認・送信後の記録）上限。429 の待ちを見込む。
+	deviceReadWait = 5 * time.Minute
+	// clearPasscodeWait / eraseWait は 4 段目で端末の応答を記録し続ける上限（記録のみ）。
+	clearPasscodeWait = 5 * time.Minute
+	eraseWait         = 10 * time.Minute
+	// imeiDigits は IMEI の桁数。
+	imeiDigits = 15
 )
 
 // lostModeMessage は紛失モードの画面に出す文言。
@@ -107,7 +119,17 @@ func sendLiveCommand(ctx context.Context, t *testing.T, svc *devices.Service, in
 	requireMdmCommands(t)
 	switch in.CommandType {
 	case devices.MdmCommandPlayLostModeSound, devices.MdmCommandEnableLostMode, devices.MdmCommandDisableLostMode:
-	default:
+	case devices.MdmCommandClearPasscode, devices.MdmCommandEraseDevice:
+		// 4 段目: 指定の 1 種だけを、指定の 1 台だけに、送信直前の確認を通してから送る。
+		kind, serial, imei := destructiveConfig(t)
+		if in.CommandType != kind {
+			t.Fatalf("%s is %s; not sending %s", envDestructive, kind, in.CommandType)
+		}
+		if len(in.SerialNumbers) != 1 || in.SerialNumbers[0] != serial { // 確認 1
+			t.Fatalf("%s goes only to the one device in %s (%s); got targets %v", in.CommandType, envDestructiveSerial, serial, in.SerialNumbers)
+		}
+		checkDestructiveTarget(ctx, t, svc, serial, imei)
+	default: // Mac 向けの 4 種と未知の種別
 		t.Fatalf("livetest does not send %q", in.CommandType)
 	}
 	t.Logf("sending %s to %v", in.CommandType, in.SerialNumbers)
@@ -362,6 +384,280 @@ func TestMdmCommand_RecoverLostMode(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// 4 段目: 破壊的なコマンド（使い捨ての iPhone 1 台、Req 8）
+// 対象端末はシリアルと IMEI の両方で照合する。IMEI の照合は Req 8.5 / 8.10 / 8.19 / 8.20。
+
+// matchIMEI は、want（環境変数の値）が got（端末の詳細の IMEI）のどれかと一致するかを返す。
+// 両方から空白を除いて比べる。want が数字 15 桁でない、got が空、got に数字 15 桁でない値がある場合はエラー。
+// エラーの文言には理由と件数だけを書き、IMEI の値を入れない。
+func matchIMEI(want string, got []string) (bool, error) {
+	w, ok := normalizeIMEI(want)
+	if !ok {
+		return false, fmt.Errorf("%s is not %d digits after removing white space", envDestructiveIMEI, imeiDigits)
+	}
+	if len(got) == 0 {
+		return false, errors.New("the device details have no IMEI")
+	}
+	matched := false
+	for i, v := range got {
+		g, ok := normalizeIMEI(v)
+		if !ok {
+			return false, fmt.Errorf("IMEI %d of %d in the device details is not %d digits", i+1, len(got), imeiDigits)
+		}
+		matched = matched || g == w
+	}
+	return matched, nil
+}
+
+// normalizeIMEI は空白（unicode.IsSpace）を除いた値と、それが半角数字 15 桁かを返す。
+func normalizeIMEI(s string) (string, bool) {
+	var b strings.Builder
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			b.WriteRune(r)
+		}
+	}
+	v := b.String()
+	if len(v) != imeiDigits {
+		return v, false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return v, false
+		}
+	}
+	return v, true
+}
+
+// destructiveConfig は 4 段目の環境変数を読む。不正な値なら送らずにテストを失敗させる（Req 8.3 / 8.4 / 8.19）。
+// 返す imei は空白を除いた値。IMEI の値は失敗の文面に出さない（Req 8.20）。
+func destructiveConfig(t *testing.T) (kind, serial, imei string) {
+	t.Helper()
+	kind = os.Getenv(envDestructive)
+	if kind != devices.MdmCommandClearPasscode && kind != devices.MdmCommandEraseDevice {
+		t.Fatalf("%s=%q: set %s or %s; not sending", envDestructive, kind, devices.MdmCommandClearPasscode, devices.MdmCommandEraseDevice)
+	}
+	serial = os.Getenv(envDestructiveSerial)
+	if serial == "" || strings.Contains(serial, ",") || strings.ContainsFunc(serial, unicode.IsSpace) {
+		t.Fatalf("%s=%q: set exactly one serial number without commas or white space; not sending", envDestructiveSerial, serial)
+	}
+	imei, ok := normalizeIMEI(os.Getenv(envDestructiveIMEI))
+	if !ok {
+		t.Fatalf("%s is not %d digits after removing white space (copy it from Settings > General > About on the device); not sending", envDestructiveIMEI, imeiDigits)
+	}
+	return kind, serial, imei
+}
+
+// mdmDeviceState は、4 段目の送信前の確認と前後の記録に使う端末の情報。
+type mdmDeviceState struct {
+	serial    string
+	list      []devices.MdmDevice
+	listErr   error
+	detail    *devices.MdmDeviceDetail
+	detailErr error
+	lock      *devices.ActivationLockStatus
+	lockErr   error
+}
+
+// fetchMdmDeviceState は、シリアルで絞り込んだ一覧・詳細・アクティベーションロックの状態を読む。
+func fetchMdmDeviceState(ctx context.Context, svc *devices.Service, serial string) mdmDeviceState {
+	st := mdmDeviceState{serial: serial}
+	st.list, st.listErr = svc.ListMdmDevicesFiltered(ctx, devices.MdmDeviceFilter{SerialNumbers: []string{serial}}, nil)
+	st.detail, st.detailErr = svc.MdmDeviceDetails(ctx, serial)
+	st.lock, st.lockErr = svc.ActivationLockStatus(ctx, serial)
+	return st
+}
+
+// log は端末の情報を項目を指定して記録する（成否は判定しない）。構造体を丸ごと出すと IMEI も出るので、
+// IMEI は件数と、imei が空でなければ一致したかだけを出す（Req 8.14 / 8.20 / 8.21）。
+func (st mdmDeviceState) log(t *testing.T, label, imei string) {
+	t.Helper()
+	if st.listErr != nil {
+		logResult(t, label+": ListMdmDevicesFiltered", st.listErr)
+	} else {
+		t.Logf("%s: the list filtered by %s has %d device(s)", label, st.serial, len(st.list))
+		for _, d := range st.list {
+			a := d.Attributes
+			t.Logf("%s: list serialNumber=%s deviceName=%q productFamily=%s model=%s", label, a.SerialNumber, a.DeviceName, a.ProductFamily, a.Model)
+		}
+	}
+	if st.detailErr != nil {
+		logResult(t, label+": MdmDeviceDetails", st.detailErr)
+	} else {
+		a := st.detail.Attributes
+		t.Logf("%s: details serialNumber=%s deviceName=%q isSupervised=%v lostModeStatus=%q deviceEraseStatus=%q deviceLockStatus=%q lastEnrollment=%s lastCheckInDateTime=%s imeiCount=%d",
+			label, a.SerialNumber, a.DeviceName, a.IsSupervised, a.LostModeStatus, a.DeviceEraseStatus, a.DeviceLockStatus, a.LastEnrollment, a.LastCheckInDateTime, len(a.IMEI))
+		if imei == "" {
+			t.Logf("%s: IMEI not compared (%s is not set)", label, envDestructiveIMEI)
+		} else if matched, err := matchIMEI(imei, a.IMEI); err != nil {
+			t.Logf("%s: IMEI not compared: %v", label, err)
+		} else {
+			t.Logf("%s: %s matched one of the device's IMEI(s): %v", label, envDestructiveIMEI, matched)
+		}
+	}
+	if st.lockErr != nil {
+		logResult(t, label+": ActivationLockStatus", st.lockErr)
+	} else {
+		t.Logf("%s: activation lock isLocked=%v lockType=%q", label, st.lock.Attributes.IsLocked, st.lock.Attributes.LockType)
+	}
+}
+
+// checkDestructiveTarget は、破壊的なコマンドの送信の直前に、その時点の端末の情報で確認 2〜7 を行う
+// （Req 8.5–8.11。確認 1 は sendLiveCommand）。1 つでも満たさないか、取得がエラー（403 を含む）なら、
+// 送らずにテストを失敗させる（Skip にしない: 打ち間違いを、成功に見える Skip で見逃さないため）。
+// 端末名は記録だけで、判定に使わない。
+func checkDestructiveTarget(ctx context.Context, t *testing.T, svc *devices.Service, serial, imei string) {
+	t.Helper()
+	cctx, cancel := context.WithTimeout(ctx, deviceReadWait)
+	defer cancel()
+	st := fetchMdmDeviceState(cctx, svc, serial)
+	st.log(t, "before", imei)
+	fail := func(format string, args ...any) {
+		t.Helper()
+		t.Fatalf("not sending: "+format, args...)
+	}
+	// 確認 2: 一覧と詳細が、指定のシリアルの 1 台を指す。
+	if st.listErr != nil {
+		fail("ListMdmDevicesFiltered(%s): %v", serial, st.listErr)
+	}
+	if len(st.list) != 1 || st.list[0].Attributes.SerialNumber != serial {
+		fail("the list filtered by %s has %d device(s), want exactly that device", serial, len(st.list))
+	}
+	if st.detailErr != nil {
+		fail("MdmDeviceDetails(%s): %v", serial, st.detailErr)
+	}
+	a := st.detail.Attributes
+	if a.SerialNumber != serial {
+		fail("the details have serial number %q, want %s", a.SerialNumber, serial)
+	}
+	if st.lockErr != nil {
+		fail("ActivationLockStatus(%s): %v", serial, st.lockErr)
+	}
+	// 確認 3: 端末の画面から書き写した IMEI が、詳細の IMEI のどれかと一致する。
+	matched, err := matchIMEI(imei, a.IMEI)
+	if err != nil {
+		fail("%v", err)
+	}
+	if !matched {
+		fail("%s matches none of the %d IMEI(s) in the device details", envDestructiveIMEI, len(a.IMEI))
+	}
+	// 確認 4〜7。
+	if !a.IsSupervised {
+		fail("%s is not supervised", serial)
+	}
+	if a.LostModeStatus != devices.LostModeDisabled {
+		fail("%s has lostModeStatus %q, want %s", serial, a.LostModeStatus, devices.LostModeDisabled)
+	}
+	if pf := st.list[0].Attributes.ProductFamily; pf != devices.MdmDeviceProductFamilyIPhone {
+		fail("%s has productFamily %q, want %s", serial, pf, devices.MdmDeviceProductFamilyIPhone)
+	}
+	if st.lock.Attributes.LockType == devices.ActivationLockTypeUser {
+		fail("%s is Activation Locked to a personal Apple Account (lockType %s)", serial, devices.ActivationLockTypeUser)
+	}
+	t.Logf("checks 1-7 passed for %s", serial)
+}
+
+// observeExecution は、interval ごとに実行状態を取得し、statusSummary が変わるたびに記録する（Req 8.13。記録のみ）。
+// 推移を残すため PollMdmCommandExecution は使わない。終える条件は SDK の待機と同じ（error が空でない、
+// または pending が 0）で、期限切れも記録だけにする。最後に端末ごとの状態を記録する。
+func observeExecution(t *testing.T, svc *devices.Service, id string, interval, timeout time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	start := time.Now()
+	var last *devices.MdmCommandExecution
+	prev := ""
+loop:
+	for {
+		exec, err := svc.GetMdmCommandExecution(ctx, id)
+		if err != nil {
+			logResult(t, "GetMdmCommandExecution", err)
+			break
+		}
+		last = exec
+		a := exec.Attributes
+		if cur := fmt.Sprintf("statusSummary %s error=%q", summaryString(a.StatusSummary), a.Error); cur != prev {
+			t.Logf("+%v %s", time.Since(start).Round(time.Second), cur)
+			prev = cur
+		}
+		if a.Error != "" || (a.StatusSummary != nil && a.StatusSummary.Pending == 0) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Logf("stopped observing after %v (record only)", timeout)
+			break loop
+		case <-ticker.C:
+		}
+	}
+	logMdmExecution(t, "final state", last)
+}
+
+// TestMdmCommand_Destructive は、使い捨ての iPhone 1 台に CLEAR_PASSCODE か ERASE_DEVICE を 1 回だけ送る（Req 8）。
+// 応答・statusSummary の推移・端末ごとの状態・前後の端末の情報は記録だけで、成否を判定しない。
+// 受け付けられたか不明なときは、再送せずに失敗させる（Req 8.18）。後始末は無い（取り消す操作が無い）。
+func TestMdmCommand_Destructive(t *testing.T) {
+	if os.Getenv(envMdmCommands) != "1" || os.Getenv(envDestructive) == "" {
+		t.Skipf("set %s=1 and %s to send a destructive command", envMdmCommands, envDestructive)
+	}
+	kind, serial, imei := destructiveConfig(t)
+	svc := devices.New(mustClient(t))
+
+	in := devices.ExecuteMdmCommandInput{CommandType: kind, SerialNumbers: []string{serial}}
+	wait := clearPasscodeWait
+	if kind == devices.MdmCommandEraseDevice {
+		// 既定値が文書化されていないので両方を明示する（Req 8.12）。
+		preserveDataPlan, disallowProximitySetup := true, true
+		in.Params = &devices.MdmCommandParams{PreserveDataPlan: &preserveDataPlan, DisallowProximitySetup: &disallowProximitySetup}
+		wait = eraseWait
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait+lostModeWait)
+	defer cancel()
+	exec, err := sendLiveCommand(ctx, t, svc, in) // 送信の直前に checkDestructiveTarget を通る
+	logResult(t, kind, err)
+	logMdmExecution(t, kind+" response", exec)
+	switch out := classifyMdmSend(exec, err); out {
+	case sendNotAccepted:
+		t.Logf("%s was not accepted (record only)", kind)
+		return
+	case sendUnknown:
+		t.Errorf("whether %s was accepted is unknown. Do not send it again: first check the device with TestMdmCommand_DestructiveFollowUp", kind)
+	}
+	if exec != nil && exec.ID != "" {
+		observeExecution(t, svc, exec.ID, observeInterval, wait)
+	}
+
+	// 送信後の端末の情報（記録のみ）。消去の後は、人が設定アシスタントを進めるまで待たない。
+	actx, acancel := context.WithTimeout(context.Background(), deviceReadWait)
+	defer acancel()
+	after := fetchMdmDeviceState(actx, svc, serial)
+	after.log(t, "after", imei)
+	if applebusiness.IsNotFound(after.detailErr) {
+		t.Logf("%s is no longer in mdmDevices (record only)", serial)
+	}
+}
+
+// TestMdmCommand_DestructiveFollowUp は、コマンドを送らずに 4 段目の端末の情報を記録する（Req 8.15 / 8.21）。
+// 用途は、実行前の準備の確認と、消去後の再登録の確認。IMEI の環境変数があれば一致したかも記録し、無くても動く。
+func TestMdmCommand_DestructiveFollowUp(t *testing.T) {
+	serial := os.Getenv(envDestructiveSerial)
+	if serial == "" || os.Getenv(envDestructive) != "" {
+		t.Skipf("set only %s (and optionally %s) to read the device without sending", envDestructiveSerial, envDestructiveIMEI)
+	}
+	svc := devices.New(mustClient(t))
+	ctx, cancel := context.WithTimeout(context.Background(), deviceReadWait)
+	defer cancel()
+	st := fetchMdmDeviceState(ctx, svc, serial)
+	st.log(t, "follow-up", os.Getenv(envDestructiveIMEI))
+	if applebusiness.IsNotFound(st.detailErr) {
+		t.Logf("%s is not in mdmDevices (record only)", serial)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 認証情報なしで動くテスト
 
 func TestClassifyMdmSend(t *testing.T) {
@@ -402,6 +698,76 @@ func TestClassifyMdmSend(t *testing.T) {
 			// Assert
 			if got != c.want {
 				t.Errorf("classifyMdmSend = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestMatchIMEI(t *testing.T) {
+	// IMEI はすべて架空の値。
+	const (
+		imeiA = "000000000000001"
+		imeiB = "000000000000002"
+	)
+	cases := map[string]struct {
+		want      string
+		got       []string
+		wantMatch bool
+		wantErr   bool
+	}{
+		"1 件と一致するとき true":              {imeiA, []string{imeiA}, true, false},
+		"2 件目と一致するとき true":             {imeiB, []string{imeiA, imeiB}, true, false},
+		"画面の表示どおり空白が入っていても一致するとき true": {"00 000000 000000 1", []string{imeiA}, true, false},
+		"タブ・改行・NBSP を除いて一致するとき true":   {"\t000000 000000001\n", []string{" " + imeiA}, true, false},
+		"どれとも一致しないとき false":            {imeiB, []string{imeiA}, false, false},
+		"want が空のときエラー":                {"", []string{imeiA}, false, true},
+		"want が空白だけのときエラー":             {" \t ", []string{imeiA}, false, true},
+		"want が 14 桁のときエラー":            {imeiA[:14], []string{imeiA}, false, true},
+		"want が 16 桁のときエラー":            {imeiA + "0", []string{imeiA}, false, true},
+		"want に数字以外を含むときエラー":           {"00000000000000X", []string{imeiA}, false, true},
+		"want に全角数字を含むときエラー":           {"00000000000000１", []string{imeiA}, false, true},
+		"got が nil のときエラー":             {imeiA, nil, false, true},
+		"got が 0 件のときエラー":              {imeiA, []string{}, false, true},
+		"got に 15 桁でない値を含むときエラー":       {imeiA, []string{imeiA, "12345"}, false, true},
+		"got に空文字列を含むときエラー":            {imeiA, []string{"", imeiA}, false, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			matched, err := matchIMEI(c.want, c.got)
+			// Assert
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if matched != c.wantMatch {
+				t.Errorf("matched = %v, want %v", matched, c.wantMatch)
+			}
+		})
+	}
+}
+
+func TestMatchIMEI_ErrorOmitsValues(t *testing.T) {
+	// Arrange (8.20): どのエラーの文言にも、want と got の値（空白を除く前後とも）が出ない。
+	cases := map[string]struct {
+		want string
+		got  []string
+	}{
+		"want の形式が不正": {"98765432109876", []string{"111111111111111"}},
+		"got の形式が不正":  {"111111111111111", []string{"222222222222222", "98765432"}},
+		"got が 0 件":   {"111111111111111", nil},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			_, err := matchIMEI(c.want, c.got)
+			// Assert
+			if err == nil {
+				t.Fatal("err = nil, want an error")
+			}
+			for _, v := range append([]string{c.want}, c.got...) {
+				if strings.Contains(err.Error(), v) {
+					t.Errorf("error %q contains the value %q", err.Error(), v)
+				}
 			}
 		})
 	}
