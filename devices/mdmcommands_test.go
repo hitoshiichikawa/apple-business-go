@@ -215,9 +215,11 @@ func TestMdmCommandConstants_MatchDocC(t *testing.T) {
 func TestMdmCommandDeviceStatus_MatchesObservedValues(t *testing.T) {
 	// Arrange: 実際の応答の値（✅ demo 2026-12-15: 紛失モードの 3 コマンドとも perDeviceStatus[].status が
 	// "ACKNOWLEDGED"）。DocC の取得の例は "Acknowledged" / "Error" だが、実際の応答と大文字小文字が異なる。
+	// PENDING は ERASE_DEVICE の実行で、応答していない端末の値（✅ demo 2026-12-15）。
 	// ERROR は未観測で、ACKNOWLEDGED と同じ表記と仮定している（❓）。
 	cases := map[string]struct{ got, want string }{
 		"Acknowledged": {MdmCommandDeviceStatusAcknowledged, "ACKNOWLEDGED"},
+		"Pending":      {MdmCommandDeviceStatusPending, "PENDING"},
 		"Error":        {MdmCommandDeviceStatusError, "ERROR"},
 	}
 	for name, c := range cases {

@@ -511,6 +511,20 @@ func (st mdmDeviceState) log(t *testing.T, label, imei string) {
 	}
 }
 
+// logDetailsNotFound は、詳細が 404 のときに一覧の件数と合わせて記録する（記録のみ）。
+// ✅ demo 2026-12-15: 消去の後、一覧（シリアルで絞り込み）には端末が残り、詳細だけが 404 になった。
+func logDetailsNotFound(t *testing.T, st mdmDeviceState) {
+	t.Helper()
+	if !applebusiness.IsNotFound(st.detailErr) {
+		return
+	}
+	if st.listErr != nil {
+		t.Logf("the details of %s are 404 and the list could not be read (record only)", st.serial)
+		return
+	}
+	t.Logf("the details of %s are 404; the list filtered by it has %d device(s) (record only)", st.serial, len(st.list))
+}
+
 // checkDestructiveTarget は、破壊的なコマンドの送信の直前に、その時点の端末の情報で確認 2〜7 を行う
 // （Req 8.5–8.11。確認 1 は sendLiveCommand）。1 つでも満たさないか、取得がエラー（403 を含む）なら、
 // 送らずにテストを失敗させる（Skip にしない: 打ち間違いを、成功に見える Skip で見逃さないため）。
@@ -583,6 +597,9 @@ loop:
 		exec, err := svc.GetMdmCommandExecution(ctx, id)
 		if err != nil {
 			logResult(t, "GetMdmCommandExecution", err)
+			if ctx.Err() != nil { // 取得の途中（429 の待ちを含む）で期限が来た
+				t.Logf("stopped observing after %v (record only)", timeout)
+			}
 			break
 		}
 		last = exec
@@ -645,9 +662,7 @@ func TestMdmCommand_Destructive(t *testing.T) {
 	defer acancel()
 	after := fetchMdmDeviceState(actx, svc, serial)
 	after.log(t, "after", imei)
-	if applebusiness.IsNotFound(after.detailErr) {
-		t.Logf("%s is no longer in mdmDevices (record only)", serial)
-	}
+	logDetailsNotFound(t, after)
 }
 
 // TestMdmCommand_DestructiveFollowUp は、コマンドを送らずに 4 段目の端末の情報を記録する（Req 8.15 / 8.21）。
@@ -662,9 +677,7 @@ func TestMdmCommand_DestructiveFollowUp(t *testing.T) {
 	defer cancel()
 	st := fetchMdmDeviceState(ctx, svc, serial)
 	st.log(t, "follow-up", os.Getenv(envDestructiveIMEI))
-	if applebusiness.IsNotFound(st.detailErr) {
-		t.Logf("%s is not in mdmDevices (record only)", serial)
-	}
+	logDetailsNotFound(t, st)
 }
 
 // ---------------------------------------------------------------------------

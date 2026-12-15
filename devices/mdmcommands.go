@@ -40,6 +40,11 @@ const (
 	// pending. Apple does not document the defaults of
 	// MdmCommandParams.PreserveDataPlan and DisallowProximitySetup; set both
 	// explicitly.
+	//
+	// In a real tenant the erased device never reported a response: its
+	// status stayed MdmCommandDeviceStatusPending after it was erased and
+	// enrolled again, so PollMdmCommandExecution waits until ctx ends. Check
+	// the device instead (for example MdmDeviceDetails).
 	MdmCommandEraseDevice = "ERASE_DEVICE"
 
 	// MdmCommandClearPasscode removes the passcode from a supervised iPhone or
@@ -91,10 +96,12 @@ const MdmCommandChannelDevice = "DEVICE"
 // strings.EqualFold.
 //
 // Apple's documentation example shows "Acknowledged" and "Error", but a real
-// tenant returned "ACKNOWLEDGED" for devices that acknowledged a command.
-// "ERROR" has not been observed and assumes the same upper-case form.
+// tenant returned "ACKNOWLEDGED" for devices that acknowledged a command and
+// "PENDING" for a device that had not responded. "ERROR" has not been
+// observed and assumes the same upper-case form.
 const (
 	MdmCommandDeviceStatusAcknowledged = "ACKNOWLEDGED"
+	MdmCommandDeviceStatusPending      = "PENDING"
 	MdmCommandDeviceStatusError        = "ERROR"
 )
 
@@ -157,7 +164,7 @@ type MdmCommandExecutionAttributes struct {
 	Channel     string `json:"channel,omitempty"`
 	// DevicesAccepted and DevicesRejected are in the response to
 	// ExecuteMdmCommand. Apple's example of GetMdmCommandExecution omits them,
-	// and a real tenant returned zero there.
+	// and a real tenant returned null there, which decodes as zero.
 	DevicesAccepted int `json:"devicesAccepted,omitempty"`
 	DevicesRejected int `json:"devicesRejected,omitempty"`
 	// Error is undocumented. PollMdmCommandExecution stops when it is non-empty.
@@ -320,14 +327,14 @@ func mdmCommandExecutionDone(a MdmCommandExecutionAttributes) bool {
 // Check PerDeviceStatus for each device's result: a device that responded may
 // have reported an error.
 //
-// Give ctx a deadline. In a real tenant an online iPhone responded about two
-// seconds after each command was sent, but an offline or powered-off device
-// does not respond until it connects and can keep Pending above zero
-// indefinitely. If DevicesAccepted was 0 the ID is empty and there is nothing
-// to wait for. When ctx ends,
-// the last execution state obtained (nil if none) is returned with ctx.Err().
-// When a get fails for another reason, the last state is returned with that
-// error.
+// Give ctx a deadline. In a real tenant an online iPhone responded within
+// seconds to the Lost Mode commands and MdmCommandClearPasscode, but an
+// offline or powered-off device does not respond until it connects and can
+// keep Pending above zero indefinitely. An erased device did not respond at
+// all (see MdmCommandEraseDevice). If DevicesAccepted was 0 the ID is empty
+// and there is nothing to wait for. When ctx ends, the last execution state
+// obtained (nil if none) is returned with ctx.Err(). When a get fails for
+// another reason, the last state is returned with that error.
 func (s *Service) PollMdmCommandExecution(ctx context.Context, id string, interval time.Duration) (*MdmCommandExecution, error) {
 	if interval <= 0 {
 		interval = mdmCommandPollDefaultInterval

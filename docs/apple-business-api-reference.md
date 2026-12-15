@@ -226,8 +226,15 @@ scope=<business.api | school.api>
 - 紛失モードの `ENABLE_LOST_MODE` → `PLAY_LOST_MODE_SOUND` → `DISABLE_LOST_MODE` は、3 つとも `devicesAccepted` = 1 で受け付けられ、端末は送信から約 2 秒で応答した（`statusSummary` は `total=1 pending=0 acknowledged=1 error=0`）。解除の直後、端末の詳細の `lostModeStatus` は `DISABLED` に戻っていた。紛失モード中の `PLAY_LOST_MODE_SOUND` は 12078 にならない。
 - 実行 ID は小文字の UUID（例: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`）。
 - 実行（POST）の応答: `commandType` / `channel`（`DEVICE`）/ `devicesAccepted` / `devicesRejected` だけで、`createdDateTime` と `statusSummary` は無い。
-- 取得（GET）の応答: `channel` は **小文字の `device`**、`devicesAccepted` / `devicesRejected` は 0。`createdDateTime` は小数秒の桁数が一定でない（例: `…T09:43:01.63Z`）。
+- 取得（GET）の応答: `channel` は **小文字の `device`**、`devicesAccepted` / `devicesRejected` は null（SDK は 0 と読む。下の 4 段目で生の応答を確認）。`createdDateTime` は小数秒の桁数が一定でない（例: `…T09:43:01.63Z`）。
 - `perDeviceStatus[].status` は **`ACKNOWLEDGED`（すべて大文字）**。DocC の例の `Acknowledged` と大文字小文字が異なる。SDK の定数 `MdmCommandDeviceStatusAcknowledged` は実際の値に合わせた（#72）。`ERROR` は未観測（❓ DocC の例は `Error`）。比較は大文字小文字を区別しない方法（`strings.EqualFold`）を勧める。
+
+✅ 実機（demo, 2026-12-15, `livetest` の 4 段目。使い捨ての iPhone 1 台、送るたびにユーザーの許可を取って 1 回ずつ）:
+
+- `CLEAR_PASSCODE`: `devicesAccepted` = 1 で受け付けられ、端末は約 7 秒で `ACKNOWLEDGED` を返した（`errorChain` なし）。端末の画面でパスコードが外れたことを確認した。この端末では、組み込みのデバイス管理サービスがアンロックトークンを預かっていたとみられる（❓ 預かりの有無を API で確かめる手段は無い）。送信の前後で、端末の詳細の値（`deviceLockStatus` は `UNLOCKED`）は変わらなかった。パスコードの有無を示す属性は無い。
+- `ERASE_DEVICE`（`preserveDataPlan` / `disallowProximitySetup` は true）: `devicesAccepted` = 1 で受け付けられ、端末は消去された。初期設定の後、端末は再び管理下に入った（画面で確認）。ところが**実行の状態は、再登録の後も `pending=1` のまま**で、端末ごとの `status` は `PENDING`、`respondedAtDateTime` は null だった。そのため `PollMdmCommandExecution` は ctx の期限まで終わらない。消去の確認は、実行の状態ではなく端末の状態で行う。
+- 消去の後: `/v1/mdmDevices`（シリアルで絞り込み）には端末が残ったが、`/v1/mdmDevices/{id}/details` は 404 になった（消去から 12 分後、再登録の後も 404）。アクティベーションロックは消去の前後とも `NONE`。
+- 取得（GET）の応答の `devicesAccepted` / `devicesRejected` / `error` は null だった（SDK は 0 と空文字列として読む）。`perDeviceStatus[]` に、DocC に無い `rejectionReason`（null）があった（❓ 型と意味。SDK はデコードしない）。
 
 **再送**: SDK は実行の POST を 429 でだけ再送する（コアの方針）。5xx・ネットワークエラーでは、受け付けられた可能性があるので再送しない。実行の一覧 API は無いので、応答を受け取れなかった実行は ID で追えない。送り直す前に、`/v1/mdmDevices/{id}/details` で端末の状態を確かめる。
 
@@ -236,18 +243,18 @@ scope=<business.api | school.api>
 1. `channel` の値の一覧（DocC の例は `DEVICE` だけ。SDK は未指定なら `DEVICE` を送る。✅ demo 2026-12-15: POST の応答は `DEVICE`、GET の応答は `device`）
 2. 実行全体の `error` の意味
 3. 拒否された端末・オフラインの端末が `total` / `pending` に数えられるか（数えられると `pending` は 0 にならない。✅ demo 2026-12-15: 全対象が拒否されると実行そのものが作られない。受け付けと拒否が混ざったときとオフラインの端末は ❓）
-4. `perDeviceStatus[].status` の値の一覧（DocC の例は `Acknowledged` / `Error` だけ。✅ demo 2026-12-15: 実際は `ACKNOWLEDGED`。`ERROR` などほかの値は ❓）
+4. `perDeviceStatus[].status` の値の一覧（DocC の例は `Acknowledged` / `Error` だけ。✅ demo 2026-12-15: 実際は `ACKNOWLEDGED` と、応答していない端末の `PENDING`。応答前の端末も `perDeviceStatus` に現れる。`ERROR` などほかの値は ❓）
 5. `keyType` の値、`SET_FIRMWARE_PASSWORD` での `password` と `newPassword` の使い分け
 6. `DEVICE_LOCK`（Mac）の解除用 PIN の扱い（`commandParam` に PIN が無い）
 7. 全対象が拒否されたときの応答（201 で `devicesAccepted` = 0 か、409 / 422 か。✅ demo 2026-12-15: 組織に無いシリアル 1 件では、成功の応答で `devicesAccepted` = 0・`devicesRejected` = 1、実行 ID は空。ほかの理由で拒否されたときは ❓）
 8. エラー 12078 が現れる場所（実行の応答か、端末ごとの `errorChain` か）
-9. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか
-10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか
+9. 組み込みのデバイス管理サービスが、`CLEAR_PASSCODE` に必要なアンロックトークンを預かっているか（✅ demo 2026-12-15: iPhone 1 台で `CLEAR_PASSCODE` が成功した。ほかの端末・登録の経路でも預かっているかは ❓）
+10. `preserveDataPlan` / `disallowProximitySetup` を省略したときの既定値と、消去後に端末が `mdmDevices` に残るか（既定値は ❓ のまま。✅ demo 2026-12-15: 消去後、一覧には残り、詳細は 404。詳細がいつ戻るかは ❓）
 11. 端末で変えた端末名が `deviceName` に反映されるか（✅ demo: 2026-12-12 は変更後のチェックインから約 18 分の時点で、詳細にも一覧にも出ていなかった。2026-12-15 には詳細の `deviceName` に出ていた。一覧の `deviceName` は機種名のまま。反映までの時間は ❓）
-12. 組織のアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか
+12. 組織のアクティベーションロック（種別 `MDM`）が掛かった端末を消去したとき、設定アシスタントで止まらずに進めるか（未観測: 消去した端末のロックは `NONE` だった）
 13. 紛失モードでない端末へ `DISABLE_LOST_MODE` を送ったときの応答と挙動
 
-SDK は `devices.ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution`（#68）。実機での確認は、紛失モードの 3 コマンドまで（✅ demo 2026-12-15）。`CLEAR_PASSCODE` / `ERASE_DEVICE` と Mac 向けの 4 種は未実施（`livetest` の手順は [livetest/README.md](../livetest/README.md) の「デバイス管理コマンド」）。
+SDK は `devices.ExecuteMdmCommand` / `GetMdmCommandExecution` / `PollMdmCommandExecution`（#68）。実機での確認は、iPhone 向けの 5 種（紛失モードの 3 種・`CLEAR_PASSCODE`・`ERASE_DEVICE`。✅ demo 2026-12-15）。Mac 向けの 4 種は未実施（`livetest` の手順は [livetest/README.md](../livetest/README.md) の「デバイス管理コマンド」）。
 
 ---
 
